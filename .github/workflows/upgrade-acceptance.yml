@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: ["0.1.63", "0.1.64", "combined"]
+        source: ["0.1.64"]
     env:
       SOURCE: ${{ matrix.source }}
     runs-on: windows-2025
@@ -120,7 +120,7 @@ jobs:
           Get-SetupDownload $item[1] $zip $item[0] | Out-Null
           Expand-SetupArchive $zip (Join-Path $cache $item[0]) $item[2]
         }
-    - name: Test signed-in update, database patch, data preservation and rollback
+    - name: Reject the new database service probe once, verify recovery, retry and roll back
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'

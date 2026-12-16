@@ -53,7 +53,10 @@ async function installerPackage(source, folder) {
     // Server 2025 is a disposable test host. Keep the desktop-only product
     // check intact in the source, production installer and release artifacts.
     if (name === "Install.ps1") script = script.replace("$os.ProductType -ne 1", "$os.ProductType -ne 3");
-    if (name === "Patch-Postgres.ps1") {
+    if (name === "Patch-Postgres.ps1" && source === target) {
+      // Deliberately fail the first probe of the new service in the signed-in
+      // disposable 0.1.64 test only. No live service or released scripts change.
+      script = script.replace("{ Assert-RunningVersion $target }", () => "{ Assert-RunningVersion $target; if (Test-Path -LiteralPath " + q(path.join(root,"reject-probe")) + ") { throw 'Injected test probe failure' } }");
       script = script.replace(". (Join-Path $PSScriptRoot", () => "$env:ProgramData=" + q(commonData) + ";$env:ProgramFiles=" + q(programs) + ";\n. (Join-Path $PSScriptRoot");
     }
     if(["Application-Port.ps1","Database-Port.ps1"].includes(name)) {
@@ -245,7 +248,21 @@ try {
     console.log("Prior updater refreshed its worker. Requesting database-only update.");
     const installedActions=await signedInActions(deployment);
     await installedActions({operation:"inspect",installed:"17.10"});
-    const patch=await installedActions(req(tag));
+    const failMarker=path.join(root,"reject-probe");
+    await writeFile(failMarker,"isolated failure case");
+    const failed=await installedActions(req(tag),"failed");
+    await deployment.health();await deployment.attest();
+    assert.equal(deployment.sql("SHOW server_version_num"),"170010");
+    assert.equal(deployment.sql("SHOW data_directory"),originalDir);
+    assert.deepEqual(await inspect(),state);
+    const {readdir}=await import("node:fs/promises");
+    const staged=(await readdir(path.join(installRoot,"prerequisites"))).filter(n=>/^pg-update-[a-f0-9]{32}$/.test(n));
+    assert.equal(staged.length,1);
+    const failedDir=path.join(installRoot,"prerequisites",staged[0],"failed/bin");
+    assert.ok((await readdir(failedDir)).includes("postgres.exe"));
+    console.log("Injected version probe rejection restored 17.10 and ALPR with the original cluster, rollback record and rejected binaries retained.");
+    await rm(failMarker);
+    const patch=await (await signedInActions(deployment))(req(tag));
     assert.match(patch.message,/PostgreSQL 17.12 is running/);
     assert.deepEqual(await inspect(),state);
     assert.equal(patch.rollbackPresent,true);
