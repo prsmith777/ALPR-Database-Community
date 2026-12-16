@@ -1,0 +1,119 @@
+name: Community isolated upgrades 0.1.64
+on:
+  push:
+    branches: [codex/community-upgrade-checks-064]
+permissions:
+  contents: read
+env:
+  CANDIDATE: 6b9fc0ff39cafe29b46aa9b39a2475d1b3d2f80e
+  PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
+  NEXT_TELEMETRY_DISABLED: 1
+jobs:
+  docker-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.CANDIDATE }}
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Upgrade populated Compose volume from 0.1.63 and reapply migrations
+      run: |
+        set -euo pipefail
+        export DB_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 COMPOSE_PROJECT_NAME=community064
+        echo "::add-mask::$DB_PASSWORD"
+        mkdir -p "$RUNNER_TEMP/baseline"
+        git archive "$PREVIOUS" docker-compose-dbonly.yml schema.sql migrations.sql | tar -x -C "$RUNNER_TEMP/baseline"
+        before() { docker compose -f "$RUNNER_TEMP/baseline/docker-compose-dbonly.yml" "$@"; }
+        after() { docker compose -f docker-compose-dbonly.yml "$@"; }
+        trap 'after down --volumes' EXIT
+        before up -d --wait db
+        before run --rm migrate > "$RUNNER_TEMP/initial.log" 2>&1 || { tail -40 "$RUNNER_TEMP/initial.log"; exit 1; }
+        query() { after exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
+        test "$(query 'show server_version_num')" = 170010
+        query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP); INSERT INTO public.storage_reconciliation_runs(status) VALUES ('running'); INSERT INTO public.storage_reconciliation_items(run_id,finding_type,relative_path,size_bytes,modified_at) SELECT max(id),'orphan-file','derived/old.jpg',1234,now() FROM public.storage_reconciliation_runs;"
+        before exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/before.dump"
+        before exec -T db pg_restore -l < "$RUNNER_TEMP/before.dump" > /dev/null
+        before stop db
+        after up -d --wait db
+        test "$(query 'show server_version_num')" = 170012
+        for n in 1 2; do
+          after run --rm migrate > "$RUNNER_TEMP/upgrade.log" 2>&1 || { tail -30 "$RUNNER_TEMP/upgrade.log"; exit 1; }
+          test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
+          test "$(query "SELECT orphan_files, orphan_bytes FROM public.storage_reconciliation_runs WHERE status='running'")" = '1|1234'
+          test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
+          test "$(query "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'idx_cleanup_%'")" = 11
+        done
+        echo 'Verified 17.10 -> 17.12, retained volumes and rows, 11 indexes and live counters across two migrations.'
+    - name: Historical Docker migration and recovery matrix
+      run: |
+        set -euo pipefail
+        yarn install --frozen-lockfile --ignore-scripts
+        if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client-17
+        fi
+        export PATH="/usr/lib/postgresql/17/bin:$PATH"
+        node scripts/test-community-upgrade-matrix.mjs
+  scm:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Build the exact candidate
+      shell: pwsh
+      run: |
+        git checkout --detach $env:CANDIDATE
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        corepack enable
+        corepack prepare yarn@1.22.22 --activate
+        yarn install --frozen-lockfile --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        node scripts/install-openvino-runtime.mjs
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        yarn package:windows --preview
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        git restore --source=$env:GITHUB_SHA -- scripts/test-windows-scm-runtime.mjs
+    - name: Fetch verified 0.1.63 and pinned prerequisites
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        . ./scripts/windows/Setup-Helpers.ps1
+        $cache = Join-Path $env:RUNNER_TEMP 'upgrade'
+        New-Item -ItemType Directory -Path $cache | Out-Null
+        $version = (git show "$($env:PREVIOUS):scripts/windows/setup-prerequisites.json" | Out-String | ConvertFrom-Json)
+        $pins = Get-Content -Raw scripts/windows/setup-prerequisites.json | ConvertFrom-Json
+        $old = @{version='0.1.63';url='https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.63/ALPR-Community-0.1.63-Windows-x64-Update.zip';sha256='02f2477d3ae73137732849f274d18e68451f7529e9ac3559c0f3d9c166eaaa47'}
+        foreach ($item in @(@('old',$old,'community'),@('pg10',$version.postgresql,'postgresql'),@('pg12',$pins.postgresql,'postgresql'),@('ff',$pins.ffmpeg,'ffmpeg'))) {
+          $zip = Join-Path $cache ($item[0]+'.zip')
+          Write-Host "Downloading $($item[0])"
+          Get-SetupDownload $item[1] $zip $item[0] | Out-Null
+          Expand-SetupArchive $zip (Join-Path $cache $item[0]) $item[2]
+        }
+    - name: Test service update, database patch, data preservation, rollback and reinstall
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $cache = Join-Path $env:RUNNER_TEMP 'upgrade'
+        $env:SCM_PATCH_ZIP = Join-Path $cache 'pg12.zip'
+        $env:SCM_TARGET_BIN = Join-Path $cache 'pg12/pgsql/bin'
+        $package = (Get-ChildItem dist -Directory -Filter 'alpr-community-*-windows-x64').FullName
+        $ff = (Get-ChildItem "$cache/ff" -Recurse -Filter 'ffmpeg.exe').Directory.FullName
+        node scripts/test-windows-scm-runtime.mjs $package "$cache/old" "$cache/pg10/pgsql/bin" $ff "$cache/report.json"
+        $exitCode = $LASTEXITCODE
+        if (Test-Path "$cache/report.json") {
+          $report = Get-Content "$cache/report.json" -Raw | ConvertFrom-Json
+          $report | Select-Object status,cleanup,packages,serviceSecurity,postgresPatch,populatedCountValidation,upgradeRollback,retainedReinstall,browserUpdate | ConvertTo-Json -Depth 6
+          if ($report.status -ne 'passed') { exit 1 }
+        } else { throw 'Missing SCM report' }
+        exit $exitCode

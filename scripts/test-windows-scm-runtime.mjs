@@ -27,6 +27,8 @@ function ps(code) {
   return nativeRunner(psExe, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop';" + code], { env, timeout: 240_000 });
 }
 assert.equal(ps("$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent());$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"), "True", "Approve the administrator prompt for this isolated SCM test");
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+assert.equal(process.env.RUNNER_OS, "Windows");
 const id = randomUUID().replaceAll("-", "");
 const names = { app: "ALPRTestApp" + id, database: "ALPRTestDatabase" + id, updater:"ALPRTestUpdater"+id };
 const root = path.join(process.env.ProgramData, "ALPR SCM Acceptance", id);
@@ -41,9 +43,15 @@ async function freePort() {
 }
 async function installerPackage(source, folder) {
   await cp(source, folder, { recursive: true, errorOnExist: true, force: false });
-  for (const name of ["Database-Port.ps1","Application-Port.ps1","Install.ps1", "Setup-Helpers.ps1", "Network-Helpers.ps1", "Service-Control.ps1","Update-Service.ps1","Pause-Updates.ps1","Enable-Updates.ps1","Expand-Update.ps1"]) {
+  for (const name of ["Database-Port.ps1","Application-Port.ps1","Install.ps1", "Setup-Helpers.ps1", "Patch-Postgres.ps1", "Network-Helpers.ps1", "Service-Control.ps1","Update-Service.ps1","Pause-Updates.ps1","Enable-Updates.ps1","Expand-Update.ps1"]) {
     const destination = name === "Install.ps1" ? path.join(folder, name) : path.join(folder, "host", name);
     let script=substitute(await readFile(path.join(checkout, "scripts/windows", name), "utf8"));
+    // Server 2025 is a disposable test host. Keep the desktop-only product
+    // check intact in the source, production installer and release artifacts.
+    if (name === "Install.ps1") script = script.replace("$os.ProductType -ne 1", "$os.ProductType -ne 3");
+    if (name === "Patch-Postgres.ps1") {
+      script = script.replace(". (Join-Path $PSScriptRoot", () => "$env:ProgramData=" + q(commonData) + ";$env:ProgramFiles=" + q(programs) + ";\n. (Join-Path $PSScriptRoot");
+    }
     if(["Application-Port.ps1","Database-Port.ps1"].includes(name)) {
       script=script.replace('"$env:ProgramData\\ALPR Community"',q(dataRoot));
       script=script.replace("[Environment]::GetFolderPath('CommonDesktopDirectory')",q(path.join(root,"shortcuts/desktop")));
@@ -62,7 +70,7 @@ async function installerPackage(source, folder) {
   return folder;
 }
 function install(folder, reuse = false) {
-  const output = ps("& " + q(path.join(folder, "Install.ps1")) + " -AllowPreview -CopyPrerequisites -InstallRoot " + q(installRoot) + " -DataRoot " + q(dataRoot) + " -PgBin " + q(pgBin) + " -FfmpegBin " + q(ffBin) + " -AppPort " + appPort + " -DatabasePort " + dbPort + (reuse ? " -ReuseRetainedData" : " -ListenOnNetwork"));
+  const output = ps("& " + q(path.join(folder, "Install.ps1")) + " -AllowPreview -CopyPrerequisites -InstallRoot " + q(installRoot) + " -DataRoot " + q(dataRoot) + " -PgBin " + q(reuse ? process.env.SCM_TARGET_BIN : pgBin) + " -FfmpegBin " + q(ffBin) + " -AppPort " + appPort + " -DatabasePort " + dbPort + (reuse ? " -ReuseRetainedData" : " -ListenOnNetwork"));
   return writeFile(path.join(root, reuse ? "reinstall.log" : "install.log"), output);
 }
 const appPort = await freePort(), dbPort = await freePort();
@@ -143,7 +151,12 @@ try {
   assert.notEqual(older.version, newer.version, "Use distinct real release versions for the update test");
   report.packages = { from: { version: older.version, commit: older.commit }, to: { version: newer.version, commit: newer.commit } };
   const initial = await installerPackage(previous, path.join(root, "initial-package"));
-  const candidate=await installerPackage(target,path.join(root,"target-package"));
+  assert.equal(older.commit, process.env.PREVIOUS);
+  assert.equal(newer.commit, process.env.CANDIDATE);
+  const work=path.join(commonData,"ALPR Community Setup","20261216000000-"+process.pid);
+  await mkdir(work,{recursive:true});
+  await cp(process.env.SCM_PATCH_ZIP, path.join(work,"postgresql.zip"));
+  const candidate=await installerPackage(target,path.join(work,"payload"));
   const fixtureManifest=JSON.parse(await readFile(path.join(candidate,"windows-package.json"),"utf8"));
   fixtureManifest.channel="stable";await writeFile(path.join(candidate,"windows-package.json"),JSON.stringify(fixtureManifest));
   console.log("Installing isolated services using the real prior-version application...");
@@ -188,17 +201,24 @@ try {
   assert.equal((await deployment.attest()).commit,older.commit);
   report.stagingRetry={incompleteCopyPreserved:true,completeCopyVerifiedAndReused:true,priorServiceRemainedSelected:true};
   console.log("Enabling UI updates in place on the real prior-version installation...");
-  await enableWindowsUpdates(candidate,await hashFile(path.join(candidate,"windows-package.json")),{...process.env,ALPR_WINDOWS_INSTALLATION:installationFile});
+  assert.equal(deployment.sql("SHOW server_version_num"), "170010");
+  await enableWindowsUpdates(candidate,await hashFile(path.join(candidate,"windows-package.json")),{...process.env,ALPR_WINDOWS_INSTALLATION:installationFile},true);
   deployment = await loadWindowsDeployment(installationFile, { allowPreview: true });
   assert.equal((await deployment.attest()).commit, newer.commit);
   ps(". "+q(path.join(candidate,"host/Setup-Helpers.ps1"))+";Test-InstalledSetupPayload "+q(candidate)+" "+q(installRoot));
   report.stagingRetry.expectedRunningReleaseVerified=true;
   const nativeState = await runWindowsUpdater(["status"], {}, {deployment, confirmed:true, allowPreview:true});
-  assert.equal(nativeState.migration.mode, "unchanged", "Unchanged verified SQL must not replay historical cleanup");
+  assert.equal(nativeState.migration.mode, "required");
+  assert.equal(deployment.sql("SHOW server_version_num"), "170012");
+  assert.equal(nativeState.postgres.previous, "17.10");
+  assert.equal(nativeState.postgres.installed, "17.12");
+  assert.equal(deployment.sql("SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'idx_cleanup_%'"), "11");
+  report.postgresPatch = nativeState.postgres;
+  console.log("Verified PostgreSQL 17.10 -> 17.12 with the same cluster, migration and all indexes.");
   assert.equal(nativeState.migration.validation.passed, true);
   assert.equal(nativeState.validation.counts.vehicle_direction_observations, "105");
   assert.equal(deployment.sql("SELECT json_agg(row_to_json(observation) ORDER BY read_id)::text FROM public.vehicle_direction_observations observation;"), directionsBefore);
-  report.populatedCountValidation = {status:"passed",plateReads:119,distinctPlates:99,directionObservations:105,unboundPredictions:15,blueIrisObservations:90,identicalSqlNotReplayed:true,allDirectionValuesPreserved:true};
+  report.populatedCountValidation = {status:"passed",plateReads:119,distinctPlates:99,directionObservations:105,unboundPredictions:15,blueIrisObservations:90,migrationApplied:true,allDirectionValuesPreserved:true};
   const updatedActions=await signedInActions(deployment);
   const accepted=await updatedActions({operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"});
   assert.equal(accepted.updaterStatus,"accepted");
@@ -263,7 +283,7 @@ try {
   deployment = await loadWindowsDeployment(installationFile, { allowPreview: true });
   assert.equal((await deployment.attest()).commit, older.commit);
   assert.equal(deployment.installation.environment.PORT,String(nextPort));
-  ps(". "+q(path.join(root,"target-package/host/Network-Helpers.ps1"))+";[void](Get-AlprNetworkRule "+nextPort+")");
+  ps(". "+q(path.join(candidate,"host/Network-Helpers.ps1"))+";[void](Get-AlprNetworkRule "+nextPort+")");
   report.applicationPort.portAndFirewallPreservedOnSoftwareRollback=true;
   assert.equal(deployment.installation.environment.DB_HOST,"127.0.0.1:"+nextDatabasePort);assert.equal(deployment.sql("SHOW port"),String(nextDatabasePort));
   report.databasePort.preservedOnSoftwareRollback=true;
@@ -271,6 +291,7 @@ try {
   assert.equal(deployment.sql("SELECT count(*) FROM public.plates WHERE plate_number='POSTUPDATE';"), "0");
   assert.equal(await hashFile(settingsFile), settings);
   assert.equal(JSON.parse(await readFile(authFile, "utf8")).apiKey, auth.apiKey);
+  assert.equal(deployment.sql("SHOW server_version_num"), "170012");
   report.upgradeRollback = { status: "passed", realScmStopsAndStarts: true, selectedReleaseListenerAttested: true, changedRowsAndSettingsRestored: true };
   console.log("Real SCM version upgrade and transactional rollback passed.");
   const uninstallRoot = path.join(root, "uninstaller"); await mkdir(uninstallRoot);
