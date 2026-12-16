@@ -110,6 +110,44 @@ async function validate(deployment, state) {
     throw error;
   }
 }
+// Database-only maintenance has its own recovery dump. It must never replace
+// the app's rollback generation, change acceptance, or replay SQL migrations.
+async function patchDatabaseOnly(deployment, state, patch) {
+  if (state && !["accepted","rolled-back","ready-for-acceptance"].includes(state.status)) {
+    throw new Error("Finish or recover the pending application update first");
+  }
+  if (!patch) throw new Error("PostgreSQL is already current");
+  const selected = JSON.parse(await readFile(deployment.installationFile,"utf8"));
+  if (selected.current !== deployment.installation.current) throw new Error("The active release changed");
+  const verify = () => verifyRunningRelease(deployment, selected.current, deployment.current.commit);
+  await verify();
+  const disk = await statfs(deployment.backupRoot, { bigint: true });
+  const bytes = BigInt(deployment.sql("SELECT pg_database_size(current_database());"));
+  if (disk.bavail * disk.bsize < bytes + 512n * 1024n * 1024n) throw new Error("Insufficient database backup space");
+  const backup = path.join(deployment.backupRoot, "postgres-" + Date.now());
+  await mkdir(backup);
+  const dump = path.join(backup,"postgres.dump");
+  let postgres;
+  try {
+    deployment.updateProgress?.("backing-up");
+    deployment.service("stop");
+    const before = await deployment.counts();
+    deployment.pg("pg_dump", ["--format=custom","--no-owner","--no-privileges","--file",dump]);
+    const sha256 = await hashFile(dump);
+    deployment.run(path.join(deployment.installation.pgBin,"pg_restore.exe"),["--list",dump]);
+    await atomicJson(path.join(backup,"manifest.json"), {sha256, counts:before, release:selected.current});
+    if (await hashFile(dump) !== sha256) throw new Error("Database backup checksum changed");
+    deployment.updateProgress?.("backed-up");
+    postgres = await patch(deployment.currentPath);
+    rejectCountLoss(countValidation(before,await deployment.counts()).losses,"PostgreSQL maintenance");
+  } finally {
+    deployment.updateProgress?.("Restarting ALPR and checking the Windows service.");
+    deployment.service("start");
+    await verify();
+  }
+  return { ...(state || {status:"no-update-recorded"}), postgres };
+}
+
 async function update(deployment, state, packageRoot, expectedManifestSha, options = {}) {
   if (state && !["accepted","rolled-back"].includes(state.status)) throw new Error("An update is already " + state.status + "; validate or roll back first");
   if (state?.backup && !state.backup.cleanedAt) {
@@ -164,11 +202,11 @@ async function update(deployment, state, packageRoot, expectedManifestSha, optio
     await saveState(deployment, state);
     state.status = "applying";
     await saveState(deployment, state);
-    // Only graphical Setup can supply this operation. Keep the application
+    // Setup or the installed worker may supply this operation. Keep ALPR
     // stopped and the maintenance lock held from backup through migration.
     if (options.patchBundledPostgres) {
       await verifyBackup(deployment, state);
-      state.postgres = await options.patchBundledPostgres();
+      state.postgres = await options.patchBundledPostgres(staged.path);
       await saveState(deployment, state);
     }
     state.migration = await migrationPlan(deployment, manifest);
@@ -308,6 +346,7 @@ export async function runWindowsUpdater(argumentsList = process.argv.slice(2), e
     if (!["status","check"].includes(command)) await assertNoPendingPortChange(deployment.data);
     const state = await readState(deployment);
     if(command === "recover") {
+      await options.beforeRecovery?.();
       if(!state || ["accepted","rolled-back","ready-for-acceptance"].includes(state.status)) {
         deployment.service("start");
         await verifyRunningRelease(deployment,deployment.installation.current,deployment.current.commit);
@@ -325,6 +364,9 @@ export async function runWindowsUpdater(argumentsList = process.argv.slice(2), e
     }
     if (command === "status") return state || { status: "no-update-recorded" };
     if (command === "check") return { current: { tag: "v" + deployment.current.version, commit: deployment.current.commit }, target: null, message: "Use Settings > Software Updates to check published Windows releases. Local maintenance requires a verified package and its manifest checksum." };
+    if (command === "update" && options.databaseOnly) {
+      return await patchDatabaseOnly(deployment,state,options.patchBundledPostgres);
+    }
     if (command === "update") return await update(deployment, state, packageRoot, manifestSha, options);
     if (command === "validate") return await validate(deployment, state);
     if (command === "rollback") return await rollback(deployment, state);

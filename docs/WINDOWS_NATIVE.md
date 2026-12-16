@@ -136,29 +136,31 @@ package.json from the maintainer's machine.
 
 ### PostgreSQL 17 maintenance
 
-**Use graphical Setup for this upgrade** if the bundled database needs the
-PostgreSQL 17.12 patch. Finish or roll back any pending app update, verify a
-separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0164).
-Allow downtime and disk space for the recovery dump, program copies and indexes.
+Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0165).
+Allow downtime and disk space for the recovery dump and program copies.
+Finish any previous application update first.
 
-When upgrading from an earlier Community version, select **Update ALPR already
-installed on this computer**. Setup downloads and verifies PostgreSQL 17.12
-if the installed server is older. It stops the application, verifies the
-backup, stops the managed database service and swaps only the program files.
-Setup checks the new server version and data directory before migrations.
-If startup or verification fails, it tries to restore the previous program
-files and restart the old service. Keep the Setup log and the protected
-program copies for diagnosis. An application rollback after a successful
-database patch leaves the minor server update installed.
+1. In **Settings → Software Updates**, check for updates and install v0.1.65.
+2. If upgrading from 0.1.64 or earlier, the old updater installs the app first.
+   After restart, look for **Bundled PostgreSQL** on the same page. If offered,
+   type **UPDATE POSTGRESQL** and select **Update PostgreSQL**.
+   This step leaves the app version and its
+   rollback copy unchanged. You can also run it after accepting the app update.
+3. Check the running version, sign-in, older images and new reads before
+   accepting the app update. If the download fails, check the updater log and
+   retry. If service recovery fails, preserve the logs, backups and program
+   copies for administrator recovery.
 
-New and retained-data installations also receive PostgreSQL 17.12. **Settings
-→ Software Updates** and same-version Setup runs preserve the installed
-database tools. If you already used the app updater, use the next newer
-graphical Setup or follow the documented retained-data recovery procedure
-with a verified backup. Manage external databases separately. Check sign-in,
-older images and new reads before accepting the application update. Confirm
-the running PostgreSQL version under **Settings → Storage & Privacy → Cleanup**
-in the PostgreSQL maintenance section.
+From 0.1.65 onward the Windows worker also applies newer bundled PostgreSQL 17
+patches with application updates. It verifies the pinned archive, stops ALPR,
+verifies a backup, swaps the server programs and checks the original data
+directory, server version and table counts. On a startup or version check
+failure it restores the previous programs. App rollback leaves a successful
+minor server patch installed. Database-only dumps are retained separately
+under the protected management backups directory.
+
+Graphical Setup still updates an older installation and installs PostgreSQL
+on new systems. External servers and major upgrades require separate planning.
 
 ### Supervised Settings repair
 

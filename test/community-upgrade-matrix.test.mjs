@@ -53,6 +53,7 @@ test("the package and migration guide expose the isolated upgrade acceptance com
   assert.match(guide, /npm run test:community-upgrades/);
   assert.match(guide, /random\s+loopback ports/i);
   assert.match(harness, /127\.0\.0\.1::5432/);
+  assert.match(harness, /"pg_isready", "--host", "127\.0\.0\.1"/);
   assert.match(harness, /alpr-upgrade-/);
   assert.doesNotMatch(harness, /docker compose (?:down|stop)/i);
 });

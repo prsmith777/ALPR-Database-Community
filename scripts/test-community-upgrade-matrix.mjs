@@ -143,11 +143,14 @@ async function startPostgres({
     { environment: databaseEnvironment(password) }
   );
   ownedContainers.add(name);
+  // The entrypoint starts a temporary socket-only server during initdb.
+  // Wait for the actual TCP listener used by the migration clients.
+  const probe = ["exec", name, "pg_isready", "--host", "127.0.0.1", "--username", "alpr", "--dbname", "alpr"];
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const ready = await run(
       "docker",
-      ["exec", name, "pg_isready", "--username", "alpr", "--dbname", "alpr"],
+      probe,
       { allowFailure: true }
     );
     if (ready.code === 0) break;
@@ -155,7 +158,7 @@ async function startPostgres({
   }
   const finalReady = await run(
     "docker",
-    ["exec", name, "pg_isready", "--username", "alpr", "--dbname", "alpr"],
+    probe,
     { allowFailure: true }
   );
   if (finalReady.code !== 0) {

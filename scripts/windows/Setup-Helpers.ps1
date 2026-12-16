@@ -57,7 +57,7 @@ function Get-SetupPostgresVersion([string]$Bin) {
     }
     return [version]$Matches[1]
 }
-function Assert-ExistingSetup([int]$MaintenanceProcessId = 0) {
+function Assert-ExistingSetup([int]$MaintenanceProcessId = 0, [string]$UpdateRequestId = '', [switch]$Recover) {
     $root=Assert-SetupDirectory "$env:ProgramFiles\ALPR Community"
     $data=Assert-SetupDirectory "$env:ProgramData\ALPR Community"
     $file=Assert-SetupDirectory (Join-Path $root 'installation.json')
@@ -79,7 +79,18 @@ function Assert-ExistingSetup([int]$MaintenanceProcessId = 0) {
         if($name -eq 'ALPRCommunityDatabase' -and $service.PathName -notmatch [regex]::Escape((Join-Path $data 'management\postgres'))){throw 'Database data directory differs'}
     }
     $lock = Join-Path $data 'management\backups\maintenance.lock'
-    if (Test-Path -LiteralPath (Join-Path $data 'management\updates\active.json')) { throw 'Wait for the current backup or update to finish' }
+    $activeFile = Assert-SetupDirectory (Join-Path $data 'management\updates\active.json')
+    if ($UpdateRequestId) {
+        $active = Get-Content -LiteralPath $activeFile -Raw | ConvertFrom-Json
+        if ($MaintenanceProcessId -le 0 -or $active.requestId -ne $UpdateRequestId -or
+            $active.requestFile -ne (Join-Path $data ('management\updates\request-' + $UpdateRequestId + '.json')) -or
+            (!$Recover -and $active.workerPid -ne $MaintenanceProcessId)) { throw 'Update worker does not own this request' }
+        $request = Get-Content -LiteralPath (Assert-SetupDirectory $active.requestFile) -Raw | ConvertFrom-Json
+        if ($request.id -ne $UpdateRequestId -or $request.operation -ne 'update' -or
+            $request.target -notmatch '^v\d+\.\d+\.\d+$' -or $request.confirmation -cne ('INSTALL ' + $request.target)) {
+            throw 'Unexpected database update request'
+        }
+    } elseif (Test-Path -LiteralPath $activeFile) { throw 'Wait for the current backup or update to finish' }
     if ($MaintenanceProcessId -gt 0) {
         if ((Get-Content -LiteralPath $lock -Raw).Trim() -ne [string]$MaintenanceProcessId -or
             (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId -ne $MaintenanceProcessId) {

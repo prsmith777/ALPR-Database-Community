@@ -1,3 +1,5 @@
+import { getPool } from "@/lib/db";
+import { windowsPostgresStatus } from "@/lib/software-update-postgres.mjs";
 import { readCommunityUpdateControlSnapshot } from "@/lib/community-update-control.mjs";
 import { getReleaseInfo } from "@/lib/release-info.mjs";
 import { denyUnlessRoutePermission } from "@/lib/route-permission.mjs";
@@ -16,6 +18,7 @@ export async function GET() {
 
   try {
     const snapshot = await readCommunityUpdateControlSnapshot();
+    snapshot.postgres = await windowsPostgresStatus(snapshot, getPool);
     const release = getReleaseInfo();
     return Response.json(
       {
