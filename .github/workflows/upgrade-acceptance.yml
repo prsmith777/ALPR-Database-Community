@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: 6b9fc0ff39cafe29b46aa9b39a2475d1b3d2f80e
+  CANDIDATE: bfcd50b40a01ad06e740d2053fc5ea79ff387ca4
   PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
@@ -56,14 +56,14 @@ jobs:
         yarn install --frozen-lockfile --ignore-scripts
         export TMPDIR="$RUNNER_TEMP/matrix"
         mkdir -p "$RUNNER_TEMP/pg-bin" "$TMPDIR"
+        docker run -d --rm --name pgtools --network host --user "$(id -u):$(id -g)" \
+          -v "$TMPDIR:$TMPDIR" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" postgres:17.12 sleep 1800
+        trap 'docker stop -t 1 pgtools' EXIT
         for client in pg_dump pg_restore psql; do
           cat > "$RUNNER_TEMP/pg-bin/$client" <<'CLIENT'
         #!/usr/bin/env bash
         set -euo pipefail
-        exec docker run --rm -i --network host --user "$(id -u):$(id -g)" \
-          -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
-          -v "$TMPDIR:$TMPDIR" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
-          postgres:17.12 "$(basename "$0")" "$@"
+        exec docker exec -i -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT pgtools "$(basename "$0")" "$@"
         CLIENT
           chmod +x "$RUNNER_TEMP/pg-bin/$client"
         done
@@ -129,7 +129,7 @@ jobs:
         } else { throw 'Missing SCM report' }
         exit $exitCode
   full-compose:
-    if: "contains(github.event.head_commit.message, '[full-compose]')"
+    if: "contains(github.event.head_commit.message, '[full-compose]') || contains(github.event.head_commit.message, '[all]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -153,7 +153,7 @@ jobs:
         start_release() {
           export ALPR_APP_IMAGE="alpr-ci:$1" ALPR_RELEASE_SHA="$1"
           git checkout --detach "$1"
-          git archive --format=tar "$1" | docker build --tag "$ALPR_APP_IMAGE" -
+          docker build --tag "$ALPR_APP_IMAGE" .
           node scripts/verify-runtime-image.mjs "$ALPR_APP_IMAGE"
           docker compose up -d --wait db
           docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
