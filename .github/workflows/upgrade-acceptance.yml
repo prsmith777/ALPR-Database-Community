@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: 375c1c25b9470838ab01e9fe491b4a2a7cbd8165
+  CANDIDATE: 3cb0d7052c8071961016c57e2f7be3797eacf085
   PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
@@ -101,7 +101,7 @@ jobs:
         yarn package:windows --preview
         if ($LASTEXITCODE -ne 0) { exit 1 }
         git restore --source=$env:GITHUB_SHA -- scripts/test-windows-scm-runtime.mjs
-    - name: Fetch verified 0.1.63 and pinned prerequisites
+    - name: Fetch verified prior release and pinned prerequisites
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
@@ -178,6 +178,8 @@ jobs:
         docker compose stop app
         docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
         docker compose exec -T db pg_restore -l < "$RUNNER_TEMP/prior.dump" > /dev/null
+        start_release "1a97390278ec7d3ebb2378d1d78a8e9b94ce2779" 0.1.64 170012
+        docker compose stop app
         start_release "$CANDIDATE" 0.1.65 170012
         test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'

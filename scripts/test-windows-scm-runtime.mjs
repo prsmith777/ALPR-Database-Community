@@ -85,6 +85,19 @@ async function signedInActions(deployment) {
   const cookie=response.headers.getSetCookie().find(value=>value.startsWith("session="))?.split(";")[0];
   assert.ok(cookie,"Isolated installation must accept its existing administrator password");
   return async(input,expectedPhase="succeeded")=>{
+    if (input.operation==="inspect") {
+      const status=await fetch(base+"/api/software-updates/status",{headers:{cookie}});
+      assert.equal(status.status,200);
+      const json=await status.json();
+      const pg=json.snapshot.postgres;
+      assert.equal(pg.installed,input.installed);
+      assert.equal(pg.available,input.installed==="17.10");
+      const ui=await fetch(base+"/settings/software-updates",{headers:{cookie}});
+      const html=await ui.text();
+      assert.ok(html.includes("Bundled PostgreSQL"));
+      assert.equal(html.includes("UPDATE POSTGRESQL"),pg.available);
+      return pg;
+    }
     console.log("Windows Settings operation: "+input.operation);
     const isPort=["app-port","database-port"].includes(input.operation);
     const portAction=input.operation === "database-port" ? "requestWindowsDatabasePort" : "requestWindowsApplicationPort";
@@ -230,7 +243,9 @@ try {
   if (!combined) {
     assert.equal(deployment.sql("SHOW server_version_num"),"170010");
     console.log("Prior updater refreshed its worker. Requesting database-only update.");
-    const patch=await (await signedInActions(deployment))(req(tag));
+    const installedActions=await signedInActions(deployment);
+    await installedActions({operation:"inspect",installed:"17.10"});
+    const patch=await installedActions(req(tag));
     assert.match(patch.message,/PostgreSQL 17.12 is running/);
     assert.deepEqual(await inspect(),state);
     assert.equal(patch.rollbackPresent,true);
@@ -239,6 +254,7 @@ try {
     console.log("Combined app and PostgreSQL upgrade passed.");
   }
   assert.equal(deployment.sql("SHOW server_version_num"),"170012");
+  await (await signedInActions(deployment))({operation:"inspect",installed:"17.12"});
   assert.equal(deployment.sql("SHOW data_directory"),originalDir);
   assert.equal(deployment.sql("SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'idx_cleanup_%'"),"11");
   assert.equal(deployment.sql("SELECT json_agg(row_to_json(observation) ORDER BY read_id)::text FROM public.vehicle_direction_observations observation;"),directionsBefore);
@@ -267,7 +283,7 @@ try {
       let text = await readFile(path.join(dataRoot, "logs", names.app + "." + suffix), "utf8").catch(() => "");
       for (const secret of [record.environment.DB_PASSWORD, record.environment.ADMIN_PASSWORD]) if (secret) text = text.replaceAll(secret, "[fixture credential]");
       report.serviceLogs[suffix] = text.slice(-10000);
-      const log=await readFile(path.join(dataRoot,"logs",names.updater+"."+suffix),"utf8").catch(()=>"");
+      const log=await readFile(path.join(dataRoot,"management/updates/logs",names.updater+"."+suffix),"utf8").catch(()=>"");
       for(const line of log.split("\n").filter(s=>/Error:|failed|CategoryInfo|.ps1 :|FullyQualified|denied|unexpected|at .*windows-/i.test(s)).slice(-15)){
         if(!/password|token|secret|api.?key|credential/i.test(line))console.log(line.slice(0,220));
       }
