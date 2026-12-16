@@ -10,7 +10,7 @@ env:
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
   docker-upgrade:
-    if: "!contains(github.event.head_commit.message, '[windows-only]')"
+    if: "!contains(github.event.head_commit.message, '[full-compose]') && !contains(github.event.head_commit.message, '[windows-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -70,7 +70,7 @@ jobs:
         export PATH="$RUNNER_TEMP/pg-bin:$PATH"
         node scripts/test-community-upgrade-matrix.mjs
   scm:
-    if: "!contains(github.event.head_commit.message, '[docker-only]')"
+    if: "!contains(github.event.head_commit.message, '[full-compose]') && !contains(github.event.head_commit.message, '[docker-only]')"
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -128,3 +128,47 @@ jobs:
           if ($report.status -ne 'passed') { exit 1 }
         } else { throw 'Missing SCM report' }
         exit $exitCode
+  full-compose:
+    if: "contains(github.event.head_commit.message, '[full-compose]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.CANDIDATE }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Build 0.1.63 and 0.1.64 and exercise the same named volumes
+      run: |
+        set -euo pipefail
+        export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community064
+        echo "::add-mask::$DB_PASSWORD"
+        echo "::add-mask::$ADMIN_PASSWORD"
+        export ALPR_UPDATE_HOST_GID=$(id -g)
+        mkdir -p update-control
+        chmod 0770 update-control
+        trap 'docker compose down --volumes' EXIT
+        query() { docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
+        start_release() {
+          export ALPR_APP_IMAGE="alpr-ci:$1" ALPR_RELEASE_SHA="$1"
+          git checkout --detach "$1"
+          docker build --tag "$ALPR_APP_IMAGE" .
+          node scripts/verify-runtime-image.mjs "$ALPR_APP_IMAGE"
+          docker compose up -d --wait db
+          docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
+          docker compose up -d --no-deps app
+          curl -fsS --retry 30 --retry-connrefused --retry-all-errors --retry-delay 2 "http://127.0.0.1:$APP_PORT/api/health-check" | jq -e '.status=="ok"'
+          test "$(docker compose exec -T app node -p "require('./package.json').version")" = "$2"
+          test "$(query 'show server_version_num')" = "$3"
+        }
+        start_release "$PREVIOUS" 0.1.63 170010
+        docker compose exec -T app sh -ec "mkdir -p /app/storage/images; echo test-content > /app/storage/images/upgrade.jpg"
+        query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP);"
+        docker compose stop app
+        docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
+        docker compose exec -T db pg_restore -l < "$RUNNER_TEMP/prior.dump" > /dev/null
+        start_release "$CANDIDATE" 0.1.64 170012
+        test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
+        test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'
+        test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
+        echo 'Both application versions healthy. Same database and storage volumes preserved rows and image contents.'
