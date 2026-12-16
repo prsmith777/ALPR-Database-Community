@@ -10,6 +10,7 @@ env:
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
   docker-upgrade:
+    if: "!contains(github.event.head_commit.message, '[windows-only]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -53,13 +54,23 @@ jobs:
       run: |
         set -euo pipefail
         yarn install --frozen-lockfile --ignore-scripts
-        if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
-          sudo apt-get update -qq
-          sudo apt-get install -y postgresql-client-17
-        fi
-        export PATH="/usr/lib/postgresql/17/bin:$PATH"
+        export TMPDIR="$RUNNER_TEMP/matrix"
+        mkdir -p "$RUNNER_TEMP/pg-bin" "$TMPDIR"
+        for client in pg_dump pg_restore psql; do
+          cat > "$RUNNER_TEMP/pg-bin/$client" <<'CLIENT'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        exec docker run --rm -i --network host --user "$(id -u):$(id -g)" \
+          -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT \
+          -v "$TMPDIR:$TMPDIR" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+          postgres:17.12 "$(basename "$0")" "$@"
+        CLIENT
+          chmod +x "$RUNNER_TEMP/pg-bin/$client"
+        done
+        export PATH="$RUNNER_TEMP/pg-bin:$PATH"
         node scripts/test-community-upgrade-matrix.mjs
   scm:
+    if: "!contains(github.event.head_commit.message, '[docker-only]')"
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
