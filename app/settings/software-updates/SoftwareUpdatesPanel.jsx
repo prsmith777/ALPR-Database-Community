@@ -96,7 +96,7 @@ function WorkflowBanner({ snapshot, state, workflow, activeUpdateTag }) {
     return (
       <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
         <p className="flex items-center gap-2 font-semibold text-amber-800 dark:text-amber-200"><TriangleAlert className="h-5 w-5" /> Update installed — acceptance required</p>
-        <p className="mt-2 text-sm text-foreground"><strong>{activeUpdateTag}</strong> passed Technical system checks. Complete the five real-use checks below, then select <strong>Accept update</strong>. Another update cannot be installed until this one is accepted or rolled back.</p>
+        <p className="mt-2 text-sm text-foreground"><strong>{activeUpdateTag}</strong> passed Technical system checks. Complete the five real-use checks below, then select <strong>Accept update</strong>. {snapshot.postgres?.available ? "You can update PostgreSQL below before accepting. Run the real-use checks after the database restarts." : "Accept or roll back this release before installing another application version."}</p>
       </div>
     );
   }
