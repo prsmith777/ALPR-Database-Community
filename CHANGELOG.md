@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.65 — 2026-12-16
+
+- Update bundled PostgreSQL from **Settings → Software Updates** on Windows. After upgrading from 0.1.64 or earlier, select **Update PostgreSQL** if offered. No reinstall or rollback is needed.
+- Show the running database version. Verify the archive and a database backup, restart the managed services and check the same cluster and table counts. Preserve the existing application rollback copy during database-only updates.
+- Include newer bundled PostgreSQL 17 patches in subsequent Windows application upgrades. External databases and major upgrades remain separate. See [maintenance guidance](docs/WINDOWS_NATIVE.md#postgresql-17-maintenance) and User Guide 3.33.
+
 ## 0.1.64 — 2026-12-16
 
 - Open **Settings → Storage & Privacy → Cleanup** to scan, preview and approve a large backlog of unused generated images. One confirmation starts a background job with progress, cancellation between batches and a fresh scan afterward. Existing automatic approvals retain their limits.

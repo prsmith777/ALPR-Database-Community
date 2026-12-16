@@ -8,6 +8,7 @@ import { validateCommunityUpdateRequest } from "../lib/community-update-control.
 import { loadWindowsDeployment, assertRealDirectory } from "./windows-deployment.mjs";
 import { runWindowsUpdater } from "./windows-maintenance.mjs";
 import { findWindowsUpdate, downloadWindowsUpdate } from "./windows-update-release.mjs";
+import { withPostgresUpdate, recoverPostgres } from "./windows-postgres-update.mjs";
 import { waitForWindowsDatabase } from "./windows-service-startup.mjs";
 
 const PHASES = Object.freeze({ preparing: "Checking the Windows runtime and AI models before stopping ALPR.",
@@ -57,6 +58,16 @@ export async function performWindowsUpdateRequest(input, environment = process.e
   let workspace;
   try {
     if (request.operation === "update") {
+      // Existing 0.1.63/64 service processes understand exact-tag installs.
+      // The refreshed worker can service that same tag without reinstalling it.
+      const withPatch = (root, apply) => (options.withPostgresUpdate || withPostgresUpdate)(
+        deployment,root,request.id,progress,apply);
+      if (request.target === current.tag) {
+        const state = await withPatch(deployment.currentPath, patchBundledPostgres =>
+          run(["update"], { databaseOnly:true, patchBundledPostgres }));
+        return { ...windowsUpdateSummary("update",state,null,current), targetTag:current.tag,
+          message:"PostgreSQL " + state.postgres.installed + " is running. ALPR passed its service and database checks." };
+      }
       progress("Verifying the selected stable Community release.");
       const candidate = await (options.findRelease || findWindowsUpdate)(current, request.target);
       if (!candidate) throw new Error("The selected update is not newer than the installed release");
@@ -68,7 +79,9 @@ export async function performWindowsUpdateRequest(input, environment = process.e
           "-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",path.join(deployment.root,"host","Expand-Update.ps1"),archive,destination,
         ]),
       });
-      const result = await run(["update","--package",packageRoot,"--manifest-sha256",candidate.manifestSha256], {retainPrevious:true,automaticRecovery:true});
+      const result = await withPatch(packageRoot, patchBundledPostgres =>
+        run(["update","--package",packageRoot,"--manifest-sha256",candidate.manifestSha256],
+          {retainPrevious:true,automaticRecovery:true,patchBundledPostgres}));
       return windowsUpdateSummary(request.operation,result);
     }
     return windowsUpdateSummary(request.operation,await run([request.operation]));
@@ -109,8 +122,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       result={...windowsUpdateSummary("status",await runWindowsUpdater(["status"],environment,{allowPreview:true})),...portResult};
     }else if(recovering) {
       const deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});
-      await waitForWindowsDatabase(deployment.installation,path.join(deployment.currentPath,"app"));
-      result=windowsUpdateSummary("update",await runWindowsUpdater(["recover"],environment,{allowPreview:true,internalRecovery:true,deployment,progress}));
+      const beforeRecovery = async () => {
+        if (request.operation === "update") await recoverPostgres(deployment,request.id);
+        await waitForWindowsDatabase(deployment.installation,path.join(deployment.currentPath,"app"));
+      };
+      result=windowsUpdateSummary("update",await runWindowsUpdater(["recover"],environment,{allowPreview:true,internalRecovery:true,deployment,progress,beforeRecovery}));
     }else result=await performWindowsUpdateRequest(request,environment,{progress});
     send({kind:"result",result});
   } catch (error) {

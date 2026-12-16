@@ -1,3 +1,5 @@
+import { getPool } from "@/lib/db";
+import { windowsPostgresStatus } from "@/lib/software-update-postgres.mjs";
 import { SettingsShell } from "@/components/settings/SettingsShell";
 import { requirePagePermission } from "@/lib/page-permission.mjs";
 import { readCommunityUpdateControlSnapshot } from "@/lib/community-update-control.mjs";
@@ -11,6 +13,7 @@ export const revalidate = 0;
 export default async function SoftwareUpdatesPage() {
   await requirePagePermission("maintenance.manage");
   const snapshot = await readCommunityUpdateControlSnapshot();
+  snapshot.postgres = await windowsPostgresStatus(snapshot, getPool);
   return (
     <SettingsShell
       activeId="softwareUpdates"

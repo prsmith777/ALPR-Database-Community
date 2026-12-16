@@ -1,16 +1,17 @@
 # Updating ALPR Database Community
 
-## Preparing for v0.1.64
+## Preparing for v0.1.65
 
-Verify a current backup and allow a maintenance window. Migration 0078 builds
+Verify a current backup and allow a maintenance window. If upgrading from before 0.1.64, migration 0078 builds
 indexes over stored image paths and scan results. Larger installations need
 more free disk space and time for the index build. Let migration finish before
 starting cleanup. Wait for active cleanup to finish or stop it before updating.
 
 The bundled Linux Compose updater starts the database with PostgreSQL 17.12.
-To patch a Windows installation, run the verified v0.1.64 graphical Setup
-when upgrading from an earlier app version. Settings → Software Updates
-preserves the installed database tools. See [Windows PostgreSQL maintenance](WINDOWS_NATIVE.md#postgresql-17-maintenance).
+On Windows, install the app update in **Settings → Software Updates**. After
+ALPR restarts, select **Update PostgreSQL** on the same page if offered.
+This works even if you already installed 0.1.64 through Settings.
+See [Windows PostgreSQL maintenance](WINDOWS_NATIVE.md#postgresql-17-maintenance).
 Manage external PostgreSQL installations separately.
 
 For existing PostgreSQL 17 installations, read the
@@ -70,7 +71,7 @@ shown on the GitHub Releases page, rather than deploying moving `main`:
 ```bash
 git clone https://github.com/prsmith777/ALPR-Database-Community.git
 cd ALPR-Database-Community
-git checkout --detach v0.1.64
+git checkout --detach v0.1.65
 ./alpr-community install
 ```
 
@@ -111,7 +112,7 @@ alpr_native_update() (
   set -Eeuo pipefail
   download_dir="$(mktemp -d /tmp/alpr-maintenance-download.XXXXXX)"
   trap 'rm -rf -- "$download_dir"' EXIT
-  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.64"
+  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.65"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh" -o "$download_dir/community-maintenance.sh"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh.sha256" -o "$download_dir/community-maintenance.sh.sha256"
   (cd "$download_dir" && sha256sum --check --strict community-maintenance.sh.sha256)
@@ -122,7 +123,7 @@ unset -f alpr_native_update
 ```
 
 The launcher verifies the canonical repository and exact released tag, loads the
-fixed tools outside your checkout, and asks for **INSTALL v0.1.64**. It uses the
+fixed tools outside your checkout, and asks for **INSTALL v0.1.65**. It uses the
 same guarded backup/install workflow and does not reset or reinstall your system.
 It temporarily stops only this installation's matching per-user systemd update
 agent, then restarts it with the installed code. Keep the terminal open and do

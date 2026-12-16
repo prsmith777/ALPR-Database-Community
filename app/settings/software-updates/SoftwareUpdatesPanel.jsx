@@ -281,6 +281,39 @@ export default function SoftwareUpdatesPanel({ initialSnapshot, release }) {
     <div className="max-w-5xl space-y-6">
       <WorkflowBanner snapshot={snapshot} state={state} workflow={workflow} activeUpdateTag={activeUpdateTag} />
 
+      {snapshot.postgres && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Bundled PostgreSQL</CardTitle>
+            <CardDescription aria-live="polite">
+              {snapshot.busy ? state?.message || "Waiting for the update service."
+                : !snapshot.postgres.installed ? "Unable to verify the running PostgreSQL 17 version."
+                : snapshot.postgres.available
+                  ? `Running ${snapshot.postgres.installed}. PostgreSQL ${snapshot.postgres.target} is available.`
+                  : `Running PostgreSQL ${snapshot.postgres.installed}. No database update needed.`}
+            </CardDescription>
+          </CardHeader>
+          {snapshot.postgres.available && (
+            <CardContent className="space-y-3">
+              <p className="text-sm">You can update the database here without reinstalling ALPR. Allow time for a backup and a restart. New reads pause while ALPR is offline.</p>
+              {workflow.unfinishedUpdate && !workflow.pendingAcceptance ? (
+                <p className="text-sm">Finish or recover the current application update first.</p>
+              ) : (
+                <ConfirmationAction
+                  title={`Update PostgreSQL to ${snapshot.postgres.target}`}
+                  description={`The confirmation uses your installed ALPR version. Only PostgreSQL changes. ALPR verifies the download, backs up the database and checks that the same database restarts. Your application rollback copy stays available.`}
+                  operation="update"
+                  target={`v${release.version}`}
+                  buttonLabel="Update PostgreSQL"
+                  disabled={disabled}
+                  onSubmit={submit}
+                />
+              )}
+            </CardContent>
+          )}
+        </Card>
+      )}
+
       <Card>
         <CardHeader><CardTitle className="text-base">Update progress</CardTitle><CardDescription>Complete each step in order. The page will identify the next required action.</CardDescription></CardHeader>
         <CardContent><WorkflowSteps workflow={workflow} /></CardContent>
@@ -294,7 +327,7 @@ export default function SoftwareUpdatesPanel({ initialSnapshot, release }) {
           </div>
           <CardDescription>
             {snapshot.deploymentProfile === "windows-native"
-              ? "Install stable Community updates here. ALPR downloads and verifies the Windows package, creates a recovery backup, then restarts and checks the application."
+              ? "Windows updates include any newer bundled PostgreSQL 17 patch supplied with the selected release. ALPR verifies downloads and creates a recovery backup before restarting."
               : "The web application can request only fixed update operations. A restricted worker on the Linux host owns Git, Docker, backups, migrations, and service restarts."}
           </CardDescription>
         </CardHeader>
@@ -349,7 +382,7 @@ export default function SoftwareUpdatesPanel({ initialSnapshot, release }) {
       {workflow.canInstall ? (
         <Card>
           <CardHeader><CardTitle>Install {target}</CardTitle><CardDescription>{snapshot.deploymentProfile === "windows-native"
-            ? "ALPR creates a verified recovery backup before installing the selected Windows release. If installation or technical checks fail, ALPR restores the previous release and pre-update database automatically. Writes during an unsuccessful update may be discarded. Complete the real-use checks after installation, then accept the update."
+            ? "ALPR creates a verified recovery backup before installing the selected Windows release and any bundled PostgreSQL 17 patch. A successful PostgreSQL patch remains installed after an application rollback. If installation or technical checks fail, ALPR restores the previous release and pre-update database automatically. Writes during an unsuccessful update may be discarded. Complete the real-use checks after installation, then accept the update."
             : "A verified database/configuration backup is created before the exact tagged image is built, installed, restarted, and checked. When installation finishes, return to this page and accept the update after completing the five real-use checks. After acceptance, one rollback generation is retained for the configured retention period."}</CardDescription></CardHeader>
           <CardContent>
             <ConfirmationAction title="Install available update" description="ALPR will be briefly unavailable while the host backs up, migrates, restarts, and runs Technical system checks." operation="update" target={target} buttonLabel={`Install ${target}`} disabled={disabled} onSubmit={submit} />
