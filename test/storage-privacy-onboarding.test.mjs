@@ -16,7 +16,7 @@ test("Storage & Privacy presents a useful first-run surface without unavailable 
   assert.match(shell, /title: "Storage & Privacy"/);
   assert.match(settings, /Storage Overview/);
   assert.match(settings, /Monitoring &amp; Alerts/);
-  assert.match(settings, /Advanced Maintenance/);
+  assert.match(settings, /Open cleanup/);
   assert.doesNotMatch(settings, /AI-agent/);
   assert.match(settings, /Pushover, MQTT, Email, signed webhooks, Blue Iris, and Home Assistant/);
 
@@ -36,7 +36,7 @@ test("Storage & Privacy presents a useful first-run surface without unavailable 
   assert.doesNotMatch(storageTab, /StorageMaintenancePanel/);
   assert.doesNotMatch(monitoringTab, /StorageHealthCard/);
   assert.match(monitoringTab, /StorageMaintenancePanel/);
-  assert.match(advancedTab, /StorageHealthCard[\s\S]*StorageMaintenancePanel/);
+  assert.match(advancedTab, /StorageMaintenancePanel[\s\S]*StorageHealthCard/);
 
   assert.match(health, /Host storage snapshot is not configured/);
   assert.match(health, /breakdown\?\.docker && <Metric/);
@@ -60,7 +60,7 @@ test("maintenance alerts disclose integration prerequisites and advanced control
   assert.match(panel, /href="\/settings\/integrations\/email"/);
   assert.match(panel, /href="\/settings\/integrations\/webhook"/);
   assert.match(panel, /Maintenance-specific destination URL/);
-  assert.match(panel, /Advanced Maintenance tab/);
+  assert.match(panel, /Cleanup tab/);
   assert.match(panel, /\{showCleanup && \([\s\S]*PostgreSQL maintenance observability/);
   assert.match(panel, /Tracked alert states/);
 });

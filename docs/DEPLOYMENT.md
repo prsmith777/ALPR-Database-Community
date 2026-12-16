@@ -86,7 +86,7 @@ implemented and tested.
 
 ## Import an existing ALPR database
 
-The bundled database image is PostgreSQL 17.10. The guarded import helper
+The bundled database image is PostgreSQL 17.12. The guarded import helper
 accepts validated PostgreSQL 13 and PostgreSQL 17 sources and always restores
 into PostgreSQL 17. A PostgreSQL 13 data directory must never be started with
 the PostgreSQL 17 image. The helper uses a logical dump instead of copying a

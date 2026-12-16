@@ -3,7 +3,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
-export const POSTGRES_CLIENT_IMAGE = "postgres:17.10";
+export const POSTGRES_CLIENT_IMAGE = "postgres:17.12";
 // An inherited string environment variable must never redirect a protected
 // native backup. Only the source exporter can attach this in-process capability.
 export const DOCKER_POSTGRES_CONTEXT = Symbol("Docker migration source");

@@ -9,6 +9,10 @@ import pg from "pg";
 import {
   createStorageCleanupPreview,
   executeStorageCleanupPreview,
+  queueStorageCleanup,
+  cancelStorageCleanup,
+  runManualCleanupBatch,
+  requestStorageScan,
   STORAGE_CLEANUP_CONFIRMATION,
 } from "../lib/storage-cleanup.mjs";
 import { runStorageReconciliationBatch } from "../lib/storage-reconciliation-repository.mjs";
@@ -163,7 +167,7 @@ async function createTemporaryStorage(fixtures) {
     fs.mkdir(path.join(temporaryRoot, "thumbnails"), { recursive: true }),
     fs.mkdir(path.join(temporaryRoot, "derived"), { recursive: true }),
   ]);
-  const oldTimestamp = new Date(Date.now() - (3 * 86_400_000));
+  const oldTimestamp = new Date(Date.now() - (10 * 86_400_000));
   oldTimestamp.setMilliseconds(0);
   for (const fixture of fixtures) {
     const fullPath = absoluteFixturePath(fixture);
@@ -199,6 +203,50 @@ async function completeReconciliation() {
     assert.equal(result.status, "running");
   }
   throw new Error("Storage reconciliation did not complete within 100 bounded batches");
+}
+
+let backlogScanId;
+
+async function checkLargeBacklog() {
+  const count = process.env.ALPR_TEST_LARGE_CLEANUP === "true" ? 506_771 : 1_001;
+  await requestStorageScan({ pool });
+  const scan = await pool.query(
+    `INSERT INTO public.storage_reconciliation_runs (status, phase, completed_at, orphan_files)
+     VALUES ('completed', 'completed', CURRENT_TIMESTAMP, $1) RETURNING id`, [count]);
+  backlogScanId = scan.rows[0].id;
+  await pool.query(
+    `INSERT INTO public.storage_reconciliation_items (run_id, finding_type, relative_path, size_bytes, modified_at)
+     SELECT $1, 'orphan-file', 'derived/fixture-' || n || '.jpg', 150000, CURRENT_TIMESTAMP - INTERVAL '10 days'
+     FROM generate_series(1, $2::integer) n`, [backlogScanId, count]);
+  const start = performance.now();
+  const preview = await createStorageCleanupPreview({ pool });
+  const previewMs = Math.round(performance.now() - start);
+  maintenanceRunIds.push(preview.runId);
+  assert.equal(preview.candidateCount, count);
+  assert.equal(preview.candidateBytes, count * 150000);
+  const approval = { pool, previewToken: preview.previewToken, confirmation: STORAGE_CLEANUP_CONFIRMATION };
+  const job = await queueStorageCleanup(approval);
+  maintenanceRunIds.push(job.runId);
+  await assert.rejects(queueStorageCleanup(approval), /already been used/);
+  await assert.rejects(requestStorageScan({ pool }), /active/);
+  const items = await pool.query("SELECT id FROM public.maintenance_cleanup_items WHERE run_id = ANY($1::bigint[]) LIMIT 1",
+    [[preview.runId, job.runId]]);
+  assert.equal(items.rowCount, 0);
+  const options = { pool, storagePath: temporaryRoot, runId: job.runId, batchSize: 9999 };
+  const first = await runManualCleanupBatch(options);
+  assert.equal(first.status, "queued");
+  assert.ok(first.processed > 0 && first.processed <= 100);
+  const second = await runManualCleanupBatch({ ...options, batchSize: 2 });
+  assert.equal(second.processed, first.processed + 2);
+  assert.equal(second.counts["skipped-missing"], second.processed);
+  assert.ok(Number(second.cursor) > Number(first.cursor));
+  await cancelStorageCleanup({ pool, runId: job.runId });
+  const stopped = await runManualCleanupBatch(options);
+  assert.equal(stopped.status, "cancelled");
+  assert.equal(stopped.processed, second.processed);
+  assert.equal(stopped.reclaimedBytes, 0);
+  assert.equal((await runManualCleanupBatch(options)).status, "idle");
+  return { count, previewMs, processedBeforeCancel: stopped.processed };
 }
 
 async function cleanupDatabaseFixtures() {
@@ -249,6 +297,7 @@ async function cleanupDatabaseFixtures() {
           "maintenance.storage_cleanup_started",
           "maintenance.storage_cleanup_executed",
           "maintenance.storage_cleanup_interrupted",
+          "maintenance.storage_cleanup_cancel_requested",
         ],
       ]
     );
@@ -264,12 +313,16 @@ async function cleanupDatabaseFixtures() {
           "maintenance.storage_cleanup_started",
           "maintenance.storage_cleanup_executed",
           "maintenance.storage_cleanup_interrupted",
+          "maintenance.storage_cleanup_cancel_requested",
         ],
       ]
     );
     for (const runId of [...maintenanceRunIds].sort((left, right) => right - left)) {
       await pool.query("DELETE FROM public.maintenance_runs WHERE id = $1", [runId]);
     }
+  }
+  if (backlogScanId) {
+    await pool.query("DELETE FROM public.storage_reconciliation_runs WHERE id = $1", [backlogScanId]);
   }
   if (reconciliationRunId != null) {
     await pool.query("DELETE FROM public.storage_reconciliation_runs WHERE id = $1", [reconciliationRunId]);
@@ -379,7 +432,7 @@ try {
   const preview = await createStorageCleanupPreview({
     pool,
     now: previewNow,
-    graceSeconds: 86_400,
+    graceSeconds: 604_800,
     tokenFactory: () => `vehicle-asset-cleanup-${suffix}`,
   });
   maintenanceRunIds.push(preview.runId);
@@ -396,7 +449,7 @@ try {
   await insertAsset(protectedAfterScan);
 
   const execution = await executeStorageCleanupPreview({
-    pool,
+    pool, batchSize: 1,
     storagePath: temporaryRoot,
     previewToken: preview.previewToken,
     confirmation: STORAGE_CLEANUP_CONFIRMATION,
@@ -482,6 +535,7 @@ try {
   });
 
   successSummary = {
+    backlog: await checkLargeBacklog(),
     status: "passed",
     database: expectedDatabase,
     reconciliationRunId,

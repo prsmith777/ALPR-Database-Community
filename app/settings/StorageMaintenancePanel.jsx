@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, BellRing, Clock3, Mail, Play, ShieldCheck, Webhook } from "lucide-react";
@@ -9,6 +9,9 @@ import {
   clearStorageMaintenanceWebhookDestination,
   acknowledgeAutomaticStorageCleanupFailure,
   previewStorageCleanup,
+  readStorageCleanupProgress,
+  startStorageScan,
+  stopStorageCleanup,
   replaceStorageMaintenanceWebhookDestination,
   runConfirmedStorageCleanup,
   saveStorageMaintenanceSettings,
@@ -69,8 +72,24 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
   const timeZone = useHydrationSafeTimeZone();
   const settings = overview?.settings || {};
   const scheduler = overview?.jobs?.scheduler || {};
-  const cleanupRuns = overview?.runs || [];
-  const lastCleanup = cleanupRuns.find((run) => run.mode === "execute") || null;
+  const [progress, setProgress] = useState(null);
+  const [requested, setRequested] = useState(null);
+  const [progressError, setProgressError] = useState(false);
+  const job = progress ? progress.reconciliation : overview?.jobs?.reconciliation;
+  const scan = job?.run;
+  const lastCleanup = progress ? progress.execution : overview?.runs?.find(run => run.mode === "execute");
+  const active = ["queued", "running"].includes(lastCleanup?.status);
+  const stopping = active && lastCleanup?.configuration?.cancelRequested;
+  const used = scan && lastCleanup?.sourceReconciliationRunId === scan.runId;
+  const scanning = scan?.status === "running";
+  const scanRequested = requested != null && requested === (scan?.runId || 0);
+  const ready = scan?.status === "completed" && !scan.errorCount && !active && !used && !scanRequested;
+  const savedDays = (settings.orphanGraceSeconds ?? 604800) / 86400;
+  const processed = lastCleanup?.result?.processed || 0;
+  const deleted = lastCleanup?.result?.counts?.deleted || 0;
+  const skipped = Object.entries(lastCleanup?.result?.counts || {}).reduce(
+    (sum, [status, count]) => status.startsWith("skipped-") ? sum + count : sum, 0
+  );
   const alertStates = overview?.alerts?.states || [];
   const alertDeliveries = overview?.alerts?.deliveries || [];
   const suppressedAlerts = alertStates.reduce(
@@ -117,6 +136,58 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
   const showMonitoring = view === "all" || view === "monitoring";
   const showCleanup = view === "all" || view === "cleanup";
 
+  const [expired, setExpired] = useState(false);
+  const reviewing = ready && preview && preview.scanId === scan.runId && !expired && Number(policy.orphanGraceDays) === savedDays;
+  const fastRefresh = active || scanning || scanRequested || Boolean(used);
+  useEffect(() => {
+    if (!preview) return;
+    const timer = setTimeout(() => {
+      setExpired(true);
+      setDialogOpen(false);
+      setConfirmation("");
+    }, Math.max(0, Date.parse(preview.expiresAt) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [preview]);
+
+  // Poll only scan counters and the last execution. Measuring the disk and
+  // database on every refresh would slow the job we are monitoring.
+  useEffect(() => {
+    if (!showCleanup || !canManage) return;
+    let disposed = false;
+    let timer;
+    async function refresh() {
+      if (!document.hidden) {
+        try {
+          const result = await readStorageCleanupProgress();
+          if (disposed) return;
+          if (result.success) setProgress(result.data);
+          setProgressError(!result.success);
+        } catch {
+          if (!disposed) setProgressError(true);
+        }
+      }
+      if (!disposed) timer = setTimeout(refresh, fastRefresh ? 5000 : 30000);
+    }
+    timer = setTimeout(refresh, fastRefresh ? 1000 : 30000);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [showCleanup, canManage, fastRefresh]);
+
+  function controlJob(stop) {
+    setMessage(null);
+    startTransition(async () => {
+      const result = stop ? await stopStorageCleanup(lastCleanup.id) : await startStorageScan();
+      if (!result.success) {
+        setMessage({ kind: "error", text: result.error });
+        return;
+      }
+      setPreview(null);
+      if (!stop) setRequested(scan?.runId || 0);
+      else setProgress({ reconciliation: job, execution: {
+        ...lastCleanup, configuration: { ...lastCleanup.configuration, cancelRequested: true }
+      } });
+    });
+  }
+
   const nextExpectedCheck = useMemo(() => {
     if (!scheduler.heartbeatAt || !settings.checkIntervalSeconds) return null;
     return new Date(
@@ -152,6 +223,7 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
         setMessage({ kind: "error", text: result.error });
         return;
       }
+      setPreview(null);
       setMessage({ kind: "success", text: "Storage maintenance settings saved." });
       router.refresh();
     });
@@ -235,36 +307,29 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
         setMessage({ kind: "error", text: result.error });
         return;
       }
+      setExpired(false);
       setPreview(result.data);
       setConfirmation("");
-      setMessage({
-        kind: "success",
-        text: `Preview ready: ${result.data.candidateCount.toLocaleString()} generated file(s), ${formatBytes(result.data.candidateBytes)}.`,
-      });
-      router.refresh();
     });
   }
 
   function executePreview() {
-    if (!preview) return;
+    if (!reviewing) return;
     setMessage(null);
     startTransition(async () => {
-      const result = await runConfirmedStorageCleanup({
-        previewToken: preview.previewToken,
-        confirmation,
-      });
+      const result = await runConfirmedStorageCleanup({ previewToken: preview.previewToken, confirmation });
+      setDialogOpen(false);
+      setPreview(null);
+      setConfirmation("");
       if (!result.success) {
         setMessage({ kind: "error", text: result.error });
         return;
       }
-      setDialogOpen(false);
-      setPreview(null);
-      setConfirmation("");
-      setMessage({
-        kind: result.data.failureCount ? "error" : "success",
-        text: `Cleanup ${result.data.status}: ${formatBytes(result.data.reclaimedBytes)} reclaimed; ${result.data.failureCount} failure(s).`,
-      });
-      router.refresh();
+      setProgress({ reconciliation: job, execution: {
+        id: result.data.runId, status: result.data.status, triggerType: "manual",
+        candidateCount: preview.candidateCount, sourceReconciliationRunId: preview.scanId,
+        configuration: { background: true }, reclaimedBytes: 0,
+      } });
     });
   }
 
@@ -275,7 +340,7 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
         enabled: true,
         confirmation: automaticConfirmation,
         intervalSeconds: 86400,
-        graceSeconds: Math.max(7, Number(policy.orphanGraceDays) || 7) * 86400,
+        graceSeconds: Math.max(7, savedDays) * 86400,
       });
       if (!result.success) { setMessage({ kind: "error", text: result.error }); return; }
       setAutomaticConfirmation("");
@@ -407,7 +472,7 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
             </div>
 
             <div className="rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-sm">
-              Monitoring policy saves never activate deletion. Cleanup safety and approval remain separate on the Advanced Maintenance tab.
+              Monitoring policy saves never activate deletion. Cleanup safety and approval remain separate on the Cleanup tab.
             </div>
 
             <Button type="submit" disabled={!canManage || isPending}>
@@ -418,42 +483,96 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
       </Card>
       )}
 
+      {view !== "storage" && message && (
+        <p role="status" className={`rounded-md border p-3 text-sm ${noticeClass(message.kind)}`}>{message.text}</p>
+      )}
+
       {showCleanup && (
-      <Card>
-        <CardHeader>
-          <CardTitle>Cleanup safety status</CardTitle>
-          <CardDescription>Automatic-cleanup approval and the most recent application cleanup execution.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Automatic derived cleanup</p>
-            <p className="mt-1 font-medium">{automaticState?.circuitBreakerOpen ? "Suspended" : automatic.enabled ? "Approved" : "Disabled"}</p>
-          </div>
-          <div className="rounded-md border p-3">
-            <p className="text-muted-foreground">Last cleanup</p>
-            <p className="mt-1 font-medium">{lastCleanup?.status || "Never run"}</p>
-          </div>
-        </CardContent>
-      </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" aria-hidden="true" />Free up space</CardTitle>
+            <CardDescription>
+              Remove unused generated images under <code>derived/</code>. Plate reads, original photos, thumbnails and backups stay in place.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-5 text-sm">
+            {progressError && <p role="alert" className="text-destructive">Progress could not refresh. Retrying automatically.</p>}
+            {!canManage && <p>Ask an administrator with maintenance access to run cleanup.</p>}
+            <section className="space-y-2">
+              <h3 className="font-semibold">1. Scan storage</h3>
+              {scanRequested ? <p role="status">Scan requested. The scheduler normally starts it within a minute. You can leave this page.</p>
+                : scanning ? (
+                  <div role="status" className="space-y-1">
+                    <p className="font-medium">{scan.phase === "filesystem" ? "Scanning files" : "Checking database paths"} · {scan.filesScanned.toLocaleString()} files · {scan.referencesChecked.toLocaleString()} paths checked</p>
+                    <p>{scan.orphanFiles.toLocaleString()} possible unused files ({formatBytes(scan.orphanBytes)}) so far. Totals grow as the scan progresses. Database path checks start after the file count. This scan deletes nothing.</p>
+                  </div>
+                ) : scan?.status === "failed" || scan?.errorCount > 0 ? (
+                  <p className="text-destructive">Scan incomplete or affected by errors ({scan.errorCount}). Check storage access and the scan details below, then scan again.</p>
+                ) : used ? <p>{active ? "This cleanup uses the last completed scan." : "The last scan has already been used. Waiting for a new scan."}</p>
+                  : ready ? <p>Scan completed {formatDate(scan.completedAt, timeZone)} · {scan.filesScanned.toLocaleString()} files checked. You can preview now.</p>
+                    : <p>Scan for unused files first. You can leave this page while the scan runs.</p>}
+              {job?.enabled === false && <p className="text-destructive">The storage scanner is disabled. Enable it to start a new scan.</p>}
+              <Button type="button" variant="outline" disabled={!canManage || !job?.enabled || isPending || scanning || active || scanRequested} onClick={() => controlJob(false)}>
+                {scan ? "Scan again" : "Start scan"}
+              </Button>
+            </section>
+            <section className="space-y-2 border-t pt-4">
+              <h3 className="font-semibold">2. Preview eligible files</h3>
+              <p>Only generated files at least {savedDays} {savedDays === 1 ? "day" : "days"} old with no database references qualify. The preview deletes nothing.</p>
+              {Number(policy.orphanGraceDays) !== savedDays && <p>Save your age change below before previewing.</p>}
+              <Button type="button" variant="outline" disabled={!canManage || isPending || !ready || Number(policy.orphanGraceDays) !== savedDays} onClick={createPreview}>
+                <Play className="mr-2 h-4 w-4" aria-hidden="true" />Run cleanup preview
+              </Button>
+              {preview && !reviewing && <p>The preview expired or the scan changed. Run another preview when the scan is ready.</p>}
+              {reviewing && <p className="rounded-md bg-muted p-3 font-medium" role="status">
+                {preview.candidateCount ? <>{preview.candidateCount.toLocaleString()} eligible files · Up to {formatBytes(preview.candidateBytes)} recoverable. Expires {formatDate(preview.expiresAt, timeZone)}.</>
+                  : "Nothing to remove. Files may still be in use, too new, or outside the generated images folder."}
+              </p>}
+            </section>
+            <section className="space-y-2 border-t pt-4">
+              <h3 className="font-semibold">3. Confirm and track cleanup</h3>
+              <p>One confirmation covers the preview. Cleanup runs in small batches in the background even if you close this page. Changed or newly referenced files are skipped.</p>
+              {!active && <Button type="button" variant="destructive" disabled={!canManage || isPending || !reviewing || !preview?.candidateCount} onClick={() => setDialogOpen(true)}>
+                Review and confirm cleanup
+              </Button>}
+              {lastCleanup && <div className="space-y-2 rounded-lg border p-3" role="status">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium">{lastCleanup.triggerType === "manual" ? "Manual" : "Automatic"} cleanup #{lastCleanup.id}</span>
+                  <Badge variant={lastCleanup.status === "failed" ? "destructive" : "secondary"}>{stopping ? "Stopping" : active && processed ? "In progress" : lastCleanup.status}</Badge>
+                </div>
+                {lastCleanup.configuration?.background && <>
+                  <progress aria-label="Cleanup progress" className="w-full accent-primary" value={processed} max={lastCleanup.candidateCount || 1} />
+                  <p>{processed.toLocaleString()} of {lastCleanup.candidateCount.toLocaleString()} checked · {deleted.toLocaleString()} removed · {skipped.toLocaleString()} skipped</p>
+                </>}
+                <p>Reclaimed {formatBytes(lastCleanup.reclaimedBytes)}{lastCleanup.completedAt && <> · {formatDate(lastCleanup.completedAt, timeZone)} · {formatDuration(lastCleanup.durationMs)}</>}</p>
+                {lastCleanup.lastError && <p className="text-destructive">{lastCleanup.lastError}</p>}
+                {active && lastCleanup.configuration?.background && <>
+                  <Button type="button" variant="outline" disabled={!canManage || stopping || isPending} onClick={() => controlJob(true)}>Stop cleanup</Button>
+                  <p className="text-muted-foreground">Stopping finishes the current batch. Files already removed cannot be restored here.</p>
+                </>}
+              </div>}
+            </section>
+          </CardContent>
+        </Card>
       )}
 
       {showCleanup && (
       <Card>
         <CardHeader>
-          <CardTitle>Derived-orphan safety policy</CardTitle>
-          <CardDescription>Set the minimum age before a reconciliation-confirmed generated file can become eligible.</CardDescription>
+          <CardTitle>Minimum file age</CardTitle>
+          <CardDescription>Set the minimum file age for a manual preview. Existing automatic approvals keep their own minimum age.</CardDescription>
         </CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={savePolicy}>
             <div className="max-w-xs space-y-2">
-              <Label htmlFor="storage-orphan-grace">Derived orphan grace (days)</Label>
+              <Label htmlFor="storage-orphan-grace">Minimum age in days</Label>
               <Input id="storage-orphan-grace" type="number" min="1" max="365" value={policy.orphanGraceDays} onChange={(event) => updatePolicy("orphanGraceDays", event.target.value)} disabled={!canManage || isPending} />
             </div>
             <p className="rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-sm">
-              Saving this safety policy does not approve automatic cleanup or schedule a host category.
+              After saving, run a new preview to see which files qualify.
             </p>
             <Button type="submit" disabled={!canManage || isPending}>
-              {isPending ? "Saving" : "Save cleanup safety policy"}
+              {isPending ? "Saving" : "Save minimum age"}
             </Button>
           </form>
         </CardContent>
@@ -479,15 +598,17 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
             <div><p className="text-muted-foreground">Approved by user</p><p className="font-medium">{automaticApproval?.actorUserId ?? "Not approved"}</p></div>
             <div><p className="text-muted-foreground">Next eligible run</p><p className="font-medium">{formatDate(automaticState?.nextRunAt, timeZone)}</p></div>
             <div><p className="text-muted-foreground">Source reconciliation</p><p className="font-medium">{automaticState?.sourceReconciliationRunId ?? "Not used"}</p></div>
-            <div><p className="text-muted-foreground">Approved grace</p><p className="font-medium">{automaticGraceDays} day(s)</p></div>
+            <div><p className="text-muted-foreground">Approved minimum age</p><p className="font-medium">{automaticApproval?.enabled ? automaticGraceDays + " days" : "No active approval"}</p></div>
             <div><p className="text-muted-foreground">Minimum interval</p><p className="font-medium">{automaticIntervalHours} hour(s)</p></div>
           </div>
           <p>{automatic.reason}</p>
+          {automatic.enabled && !ready && <p>Automatic cleanup waits for an unused, error-free scan and its next eligible run.</p>}
           <p className="text-xs text-muted-foreground">
-            Each run requires a fresh, completed, zero-error reconciliation. Candidates must predate that scan and the {automaticGraceDays}-day grace cutoff. The scheduler admits new candidates for at most five minutes, with each database lock and statement bounded by the remaining budget; a filesystem operation already in progress is allowed to finish safely. Runs also stop at 100 files or 1 GiB and recheck all five references, hard links, symbolic links, containment, size, mtime, device, and inode before unlinking.
+            Automatic cleanup handles up to 100 files or 1 GiB per run, with at least {automaticIntervalHours} hours between runs. It stops taking new files after five minutes. For a large backlog, use the manual preview above. Automatic cleanup requires a successful scan from the last eight days and checks file safety and database references again before deletion.
           </p>
           {!automaticApproval?.enabled && !automaticState?.circuitBreakerOpen && (
             <div className="space-y-2 rounded-md border p-3">
+              <p>Approving now sets a minimum age of {Math.max(7, savedDays)} days and an interval of 24 hours.</p>
               <Label htmlFor="automatic-cleanup-confirmation">Type {automatic.activationConfirmation}</Label>
               <Input id="automatic-cleanup-confirmation" value={automaticConfirmation} onChange={(event) => setAutomaticConfirmation(event.target.value)} disabled={!canApproveAutomaticCleanup || isPending} autoComplete="off" />
               <Button type="button" variant="destructive" onClick={activateAutomaticCleanup} disabled={!canApproveAutomaticCleanup || isPending || automaticConfirmation !== automatic.activationConfirmation}>Activate automatic derived-orphan cleanup</Button>
@@ -514,6 +635,7 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
       <Card>
         <CardHeader>
           <CardTitle>PostgreSQL maintenance observability</CardTitle>
+          {postgres.serverVersion && <p className="text-sm">Running PostgreSQL {postgres.serverVersion}</p>}
           <CardDescription>Read-only statistics. This application does not execute VACUUM, ANALYZE, backup, or restore commands.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
@@ -538,8 +660,6 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
       )}
 
       {showCleanup && (
-      <div className="grid gap-4 lg:grid-cols-2">
-        {showCleanup && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2"><Clock3 className="h-5 w-5 text-primary" aria-hidden="true" />Maintenance runtime</CardTitle>
@@ -560,65 +680,14 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
             </p>
           </CardContent>
         </Card>
-        )}
-
-        {showCleanup && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" aria-hidden="true" />Guarded cleanup</CardTitle>
-            <CardDescription>Preview first; only unreferenced generated files under derived/ are eligible.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 text-sm">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div><p className="text-muted-foreground">Last cleanup</p><p className="font-medium">{lastCleanup?.status || "Never run"}</p></div>
-              <div><p className="text-muted-foreground">Completed</p><p className="font-medium">{formatDate(lastCleanup?.completedAt, timeZone)}</p></div>
-              <div><p className="text-muted-foreground">Duration</p><p className="font-medium">{formatDuration(lastCleanup?.durationMs)}</p></div>
-              <div><p className="text-muted-foreground">Reclaimed</p><p className="font-medium">{formatBytes(lastCleanup?.reclaimedBytes)}</p></div>
-              <div><p className="text-muted-foreground">Failures</p><p className="font-medium">{lastCleanup?.failureCount ?? 0}</p></div>
-              <div>
-                <p className="text-muted-foreground">Next scheduled run</p>
-                <p className="font-medium">
-                  {automaticState?.circuitBreakerOpen
-                    ? "Automatic cleanup suspended"
-                    : automatic.enabled
-                      ? formatDate(automaticState?.nextRunAt, timeZone)
-                      : "Automatic cleanup disabled"}
-                </p>
-              </div>
-            </div>
-            {lastCleanup?.lastError && <p className="rounded-md border border-destructive/40 p-3 text-destructive">{lastCleanup.lastError}</p>}
-            <Button type="button" variant="outline" disabled={!canManage || isPending} onClick={createPreview}>
-              <Play className="mr-2 h-4 w-4" aria-hidden="true" />
-              {isPending ? "Working" : "Run cleanup preview"}
-            </Button>
-            {preview && (
-              <div className="rounded-md border p-3">
-                <p className="font-medium">Preview #{preview.runId}</p>
-                <p className="mt-1 text-muted-foreground">
-                  {preview.candidateCount.toLocaleString()} derived file(s), {formatBytes(preview.candidateBytes)}. Expires {formatDate(preview.expiresAt, timeZone)}.
-                </p>
-                <Button type="button" variant="destructive" className="mt-3" disabled={!canManage || isPending || preview.candidateCount === 0} onClick={() => setDialogOpen(true)}>
-                  Review and confirm cleanup
-                </Button>
-              </div>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Execution rechecks all five database reference columns, file identity, age, real-path containment, and every ancestor for symbolic links. It never deletes rows, source images, thumbnails, application releases, or backups.
-            </p>
-          </CardContent>
-        </Card>
-        )}
-      </div>
       )}
 
-      {view !== "storage" && message && <p className={`rounded-md border p-3 text-sm ${noticeClass(message.kind)}`}>{message.text}</p>}
-
-      {showCleanup && <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      {showCleanup && <Dialog open={dialogOpen && Boolean(reviewing)} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-destructive" aria-hidden="true" />Confirm derived-file cleanup</DialogTitle>
             <DialogDescription>
-              This deletes only the {preview?.candidateCount?.toLocaleString() || 0} generated derived-file candidate(s) from preview #{preview?.runId}. Changed or newly referenced files are skipped.
+              Permanently remove up to {preview?.candidateCount?.toLocaleString() || 0} unused generated files ({formatBytes(preview?.candidateBytes)}) from preview #{preview?.runId}. This cannot be undone.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -629,8 +698,8 @@ export default function StorageMaintenancePanel({ overview, canManage, canApprov
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDialogOpen(false)} disabled={isPending}>Cancel</Button>
-            <Button type="button" variant="destructive" onClick={executePreview} disabled={isPending || confirmation !== preview?.confirmationPhrase}>
-              {isPending ? "Running cleanup" : "Delete confirmed derived orphans"}
+            <Button type="button" variant="destructive" onClick={executePreview} disabled={!canManage || isPending || !reviewing || confirmation !== preview?.confirmationPhrase}>
+              {isPending ? "Starting cleanup" : "Start background cleanup"}
             </Button>
           </DialogFooter>
         </DialogContent>

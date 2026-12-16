@@ -26,7 +26,7 @@ try {
     await docker(["network", "create", network]); networks.push(network);
     const password = randomUUID();
     const db = (await docker(["run", "-d", "--name", network + "-db", "--network", network, "--network-alias", "db",
-      "--env", "POSTGRES_PASSWORD", "postgres:" + (major === 13 ? "13" : "17.10")], { environment: { ...process.env, POSTGRES_PASSWORD: password }, timeout: 300_000 })).stdout.trim();
+      "--env", "POSTGRES_PASSWORD", "postgres:" + (major === 13 ? "13" : "17.12")], { environment: { ...process.env, POSTGRES_PASSWORD: password }, timeout: 300_000 })).stdout.trim();
     owned.push(db);
     for (let attempt = 0; ; attempt++) {
       try { await psql(db, "SELECT 1;"); break; }

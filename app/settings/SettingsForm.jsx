@@ -702,7 +702,7 @@ export default function SettingsForm({
             <BellRing className="h-4 w-4" aria-hidden="true" />Monitoring &amp; Alerts
           </TabsTrigger>
           <TabsTrigger value="cleanup" className="gap-2 py-2">
-            <Trash2 className="h-4 w-4" aria-hidden="true" />Advanced Maintenance
+            <Trash2 className="h-4 w-4" aria-hidden="true" />Cleanup
           </TabsTrigger>
           <TabsTrigger value="privacy" className="gap-2 py-2">
             <Shield className="h-4 w-4" aria-hidden="true" />Privacy
@@ -710,6 +710,10 @@ export default function SettingsForm({
         </TabsList>
 
         <TabsContent value="storage" className="mt-0 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
+            <p className="text-sm">Need space? Check how much you can recover from unused generated images.</p>
+            <Button type="button" variant="outline" onClick={() => privacyTab.navigate("cleanup")}>Open cleanup</Button>
+          </div>
           <StorageHealthCard snapshot={initialStorageHealth} view="storage" />
         </TabsContent>
 
@@ -723,13 +727,16 @@ export default function SettingsForm({
         </TabsContent>
 
         <TabsContent value="cleanup" className="mt-0 space-y-4">
-          <StorageHealthCard snapshot={initialStorageHealth} view="monitoring" />
           <StorageMaintenancePanel
             overview={initialStorageMaintenance}
             canManage={canManageMaintenance}
             canApproveAutomaticCleanup={canApproveAutomaticCleanup}
             view="cleanup"
           />
+          <details className="space-y-3">
+            <summary className="cursor-pointer font-medium">Scan details and retention estimates at last refresh</summary>
+            <StorageHealthCard snapshot={initialStorageHealth} view="monitoring" />
+          </details>
         </TabsContent>
 
         <TabsContent value="privacy" className="mt-0 space-y-4">

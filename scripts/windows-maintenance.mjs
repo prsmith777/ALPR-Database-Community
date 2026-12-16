@@ -164,6 +164,13 @@ async function update(deployment, state, packageRoot, expectedManifestSha, optio
     await saveState(deployment, state);
     state.status = "applying";
     await saveState(deployment, state);
+    // Only graphical Setup can supply this operation. Keep the application
+    // stopped and the maintenance lock held from backup through migration.
+    if (options.patchBundledPostgres) {
+      await verifyBackup(deployment, state);
+      state.postgres = await options.patchBundledPostgres();
+      await saveState(deployment, state);
+    }
     state.migration = await migrationPlan(deployment, manifest);
     // Recovery is required even when no SQL ran: the selected release or its
     // startup workers may change after this point.

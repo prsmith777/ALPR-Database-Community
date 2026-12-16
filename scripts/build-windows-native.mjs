@@ -105,7 +105,7 @@ async function main() {
   await cp(path.join(root, "scripts", "windows", "Install.ps1"), path.join(destination, "Install.ps1"));
   await cp(path.join(root, "docs", "WINDOWS_NATIVE.md"), path.join(destination, "README-WINDOWS.md"));
   await cp(path.join(root, "scripts", "windows", "Service-Control.ps1"), path.join(destination, "host", "Service-Control.ps1"));
-  for (const file of ["Database-Port.ps1","Application-Port.ps1","Pause-Updates.ps1","Enable-Updates.ps1","Update-Service.ps1","Expand-Update.ps1","Network.ps1","Network-Helpers.ps1","Setup-Helpers.ps1","ExportMigration.ps1","ExportDockerMigration.ps1"]) {
+  for (const file of ["Database-Port.ps1","Application-Port.ps1","Pause-Updates.ps1","Patch-Postgres.ps1","setup-prerequisites.json","Enable-Updates.ps1","Update-Service.ps1","Expand-Update.ps1","Network.ps1","Network-Helpers.ps1","Setup-Helpers.ps1","ExportMigration.ps1","ExportDockerMigration.ps1"]) {
     await cp(path.join(root,"scripts/windows",file),path.join(destination,"host",file));
   }
   await mkdir(path.join(destination,"lib"));

@@ -345,8 +345,8 @@ async function runBaseline(baseline, workspace, suffix) {
   const targetName = `alpr-upgrade-${suffix}-${baseline.version.replaceAll(".", "")}-target`;
   const sourceImage = baseline.sourceMajor === 13
     ? process.env.ALPR_UPGRADE_PG13_IMAGE || "postgres:13"
-    : process.env.ALPR_UPGRADE_PG17_IMAGE || "postgres:17.10";
-  const targetImage = process.env.ALPR_UPGRADE_PG17_IMAGE || "postgres:17.10";
+    : process.env.ALPR_UPGRADE_PG17_IMAGE || "postgres:17.12";
+  const targetImage = process.env.ALPR_UPGRADE_PG17_IMAGE || "postgres:17.12";
   let sourcePort;
   let targetPort;
   let primaryError = null;

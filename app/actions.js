@@ -184,6 +184,9 @@ import { normalizeEmailRecipients } from "@/lib/email-notifications.mjs";
 import {
   clearStorageMaintenanceWebhookDestination as clearStorageMaintenanceWebhookDestinationService,
   executeStorageCleanup,
+  requestStorageScan,
+  cancelStorageCleanup,
+  getStorageCleanupProgress,
   replaceStorageMaintenanceWebhookDestination as replaceStorageMaintenanceWebhookDestinationService,
   runStorageMaintenancePreview,
   testStorageMaintenanceEmailRecipients as testStorageMaintenanceEmailRecipientsService,
@@ -1577,6 +1580,11 @@ function storageMaintenanceFailure(error, fallback) {
     /^Type DELETE DERIVED ORPHANS to confirm cleanup$/,
     /^Cleanup preview token is invalid or has already been used$/,
     /^Cleanup preview token has expired$/,
+    /^Wait for the latest storage scan to finish without errors, then run the preview again\.$/,
+    /^A cleanup is already active or the scan has changed\. Refresh and use a fresh scan\.$/,
+    /^Create a new preview with eligible files\.$/,
+    /^This cleanup is no longer active\. Refresh to see its result\.$/,
+    /^A scan or cleanup is active, or the storage scanner is disabled\.$/,
     /^Cleanup confirmation does not match this preview$/,
     /^Another storage cleanup operation is already running$/,
     /^Type ENABLE AUTOMATIC DERIVED CLEANUP to activate automatic cleanup$/,
@@ -1702,11 +1710,37 @@ export async function clearStorageMaintenanceWebhookDestination() {
   }
 }
 
+export async function startStorageScan() {
+  const principal = await requirePermission("maintenance.manage");
+  try {
+    return { success: true, data: await requestStorageScan({ actor: principal }) };
+  } catch (error) {
+    return storageMaintenanceFailure(error, "Unable to request a storage scan.");
+  }
+}
+
+export async function stopStorageCleanup(runId) {
+  const principal = await requirePermission("maintenance.manage");
+  try {
+    return { success: true, data: await cancelStorageCleanup({ runId, actor: principal }) };
+  } catch (error) {
+    return storageMaintenanceFailure(error, "Unable to stop cleanup.");
+  }
+}
+
+export async function readStorageCleanupProgress() {
+  await requirePermission("maintenance.manage");
+  try {
+    return { success: true, data: await getStorageCleanupProgress() };
+  } catch (error) {
+    return storageMaintenanceFailure(error, "Unable to refresh cleanup progress.");
+  }
+}
+
 export async function previewStorageCleanup() {
   const principal = await requirePermission("maintenance.manage");
   try {
     const data = await runStorageMaintenancePreview({ actor: principal });
-    revalidatePath("/settings/data-privacy");
     return { success: true, data };
   } catch (error) {
     return storageMaintenanceFailure(error, "Unable to create a storage cleanup preview.");
@@ -1721,7 +1755,6 @@ export async function runConfirmedStorageCleanup(input = {}) {
       previewToken: String(input.previewToken || ""),
       confirmation: String(input.confirmation || ""),
     });
-    revalidatePath("/settings/data-privacy");
     return { success: true, data };
   } catch (error) {
     return storageMaintenanceFailure(error, "Unable to run storage cleanup.");

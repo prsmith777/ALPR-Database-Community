@@ -62,7 +62,7 @@ services:
         max-file: "3"
 
   db:
-    image: postgres:17.10
+    image: postgres:17.12
     restart: unless-stopped
     environment:
       POSTGRES_DB: postgres
@@ -86,7 +86,7 @@ services:
         max-file: "${ALPR_POSTGRES_LOG_MAX_FILES:-5}"
 
   migrate:
-    image: postgres:17.10
+    image: postgres:17.12
     restart: "no"
     environment:
       PGPASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}"

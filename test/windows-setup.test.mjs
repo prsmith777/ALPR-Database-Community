@@ -209,9 +209,45 @@ test("graphical setup pins each prerequisite and its build compiler", async () =
     assert.match(pins[name].url,/^https:\/\//);
     assert.match(pins[name].sha256,/^[0-9a-f]{64}$/);
   }
-  assert.equal(pins.postgresql.version,"17.10");
-  assert.match(pins.ffmpeg.url,/\/packages\/ffmpeg-8\.1\.2-/);
+  assert.equal(pins.postgresql.version,"17.12");
+  // The previous gyan.dev package URL returned 404 while the identical release asset remained available.
+  assert.equal(pins.ffmpeg.version,"8.1.2");
+  assert.equal(pins.ffmpeg.url,"https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip");
+  assert.equal(pins.ffmpeg.sha256,"db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec");
   assert.match(pins.visualCpp.url,/^https:\/\/download\.visualstudio\.microsoft\.com\//);
+});
+
+test("Setup retries transient failures, checks the download hash and keeps private URLs out of errors", {skip:!powershell}, async t => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "alpr-download-"));
+  t.after(() => rm(fixture, {recursive:true,force:true}));
+  const file = path.join(fixture, "source.zip");
+  await writeFile(file, "fixture");
+  const result = ps(`
+    . ./scripts/windows/Setup-Helpers.ps1
+    function Start-Sleep {}
+    function Open-SetupDownload {
+        $script:tries++
+        if ($script:tries -eq 1 -or $mode -eq 'timeout') {
+            throw [Net.WebException]::new('private server message',[Net.WebExceptionStatus]::Timeout)
+        }
+        return [Net.WebRequest]::Create([Uri]$env:ALPR_TEST_FILE).GetResponse()
+    }
+    $pin = @{version='8.1.2';url='https://example.org/file?private-token';sha256=(Get-FileHash $env:ALPR_TEST_FILE).Hash}
+    foreach ($mode in 'success','timeout','mismatch') {
+        $script:tries = 0
+        if ($mode -eq 'mismatch') { $pin.sha256 = '0' * 64 }
+        try {
+            Get-SetupDownload $pin ($env:ALPR_TEST_FILE + '.out') 'FFmpeg'
+            if ($mode -ne 'success' -or $script:tries -ne 2) { throw 'Unexpected download success' }
+        } catch {
+            if ($mode -eq 'success' -or $script:tries -ne 3) { throw }
+            Write-Output $_.Exception.Message
+        }
+    }`, {ALPR_TEST_FILE:file});
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /FFmpeg 8\.1\.2 from example\.org \(Timeout\)/);
+  assert.match(result.stdout, /FFmpeg 8\.1\.2 from example\.org \(SHA-256 checksum mismatch\)/);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-token|private server message/);
 });
 
 
@@ -268,4 +304,39 @@ test("production installer handlers compile, including Docker export and UTF-8 r
 }, async () => {
   const { verifyWindowsSetupCompilation } = await import("../scripts/test-windows-setup-compile.mjs");
   assert.deepEqual(await verifyWindowsSetupCompilation({ compiler }), { verified: true, executed: false });
+});
+
+test("PostgreSQL Setup preserves both program trees and reverts on a failed health check", { skip: !powershell }, async t => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "alpr-pg17-swap-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const result = ps(`
+    $ErrorActionPreference='Stop'
+    . ./scripts/windows/Setup-Helpers.ps1
+    [void][scriptblock]::Create((Get-Content -Raw ./scripts/windows/Patch-Postgres.ps1))
+    $parent = $env:ALPR_TEST_DIR
+    $active = Join-Path $parent 'postgresql'
+    [void][IO.Directory]::CreateDirectory($active)
+    [IO.File]::WriteAllText((Join-Path $active 'version'),'17.10')
+    foreach ($fail in @($true, $false)) {
+      $stage = Join-Path $parent ('pg-update-' + [guid]::NewGuid().ToString('N'))
+      $new = Join-Path $stage 'pgsql'
+      [void][IO.Directory]::CreateDirectory($new)
+      [IO.File]::WriteAllText((Join-Path $new 'version'),'17.12')
+      $script:running=$true
+      try {
+        Switch-SetupPostgres $parent $stage { $script:running=$false } { $script:running=$true } {
+          if (!(Test-Path -LiteralPath (Join-Path $active 'version')) -or !$script:running) { throw 'no server' }
+          if ($fail) { throw 'intentional probe failure' }
+        }
+      } catch { if (!$fail -or $_.Exception.Message -ne 'intentional probe failure') { throw } }
+      if (!$script:running) { throw 'service was not restarted' }
+      $expected = if ($fail) { '17.10' } else { '17.12' }
+      if ((Get-Content (Join-Path $active 'version')) -ne $expected) { throw 'incorrect active version' }
+      $preserved = if ($fail) { 'failed' } else { 'previous' }
+      if (!(Test-Path -LiteralPath (Join-Path $stage $preserved))) { throw 'program copy missing' }
+    }
+    Write-Output 'both program trees preserved'
+  `, { ALPR_TEST_DIR: fixture });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /both program trees preserved/);
 });

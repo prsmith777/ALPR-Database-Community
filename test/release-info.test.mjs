@@ -30,28 +30,23 @@ test("release information resolves a commit-pinned deployment image", () => {
     ALPR_RELEASE_CHANNEL: "staging",
   });
 
-  assert.equal(release.version, "0.1.63");
-  assert.equal(release.manualVersion, "3.31");
-  assert.equal(release.manualUpdatedAt, "November 18, 2026");
+  assert.equal(release.version, "0.1.64");
+  assert.equal(release.manualVersion, "3.32");
+  assert.equal(release.manualUpdatedAt, "December 16, 2026");
   assert.equal(release.gitSha, "8cd2fa8");
   assert.equal(release.channel, "staging");
   assert.equal(release.source, "commit-pinned image");
   assert.equal(release.readOnly, true);
   assert.equal(
     release.notes.title,
-    "Mobile filter scrolling"
+    "Background cleanup and installation fixes"
   );
-  assert.equal(release.notes.publishedAt, "2026-11-18");
+  assert.equal(release.notes.publishedAt, "2026-12-16");
   assert.ok(release.notes.items.length >= 3);
   const notes = release.notes.items.join(" ");
-  assert.match(notes, /Restore touch scrolling/);
-  assert.match(notes, /every tag and camera/);
-  assert.match(notes, /background|page behind the filter panel/);
-  assert.match(notes, /Close button/);
-  assert.match(notes, /30 cameras and 40 tags/);
-  assert.match(notes, /no database migrations/);
-  assert.match(notes, /without manual SQL/);
-  assert.match(notes, /User Guide 3\.31/);
+  for (const feature of ["background cleanup", "automatic approvals", "migration", "FFmpeg", "Next.js 15.5.31", "PostgreSQL 17.12", "User Guide 3.32"]) {
+    assert.ok(notes.includes(feature), feature);
+  }
 
 });
 

@@ -438,3 +438,24 @@ test('pending database port recovery blocks software mutation but leaves status 
  assert.deepEqual(f.deployment.operations,[]);
  assert.equal((await runWindowsUpdater(['status'],{}, {deployment:f.deployment})).status,'no-update-recorded');
 });
+
+test("bundled database patch runs only after a verified backup while the application is stopped", async t => {
+  const f = await fixture(t);
+  const state = await runWindowsUpdater(f.args, {}, { ...f.options, async patchBundledPostgres() {
+    const saved = JSON.parse(await readFile(path.join(f.deployment.backupRoot, "updater-state.json"),"utf8"));
+    assert.equal(saved.status, "applying");
+    assert.equal(await hashFile(path.join(f.deployment.backupRoot, saved.backup.id, "postgres.dump")), saved.backup.dumpSha256);
+    f.deployment.operations.push("patch");
+    return { installed: "17.12" };
+  } });
+  assert.equal(state.postgres.installed, "17.12");
+  assert.deepEqual(f.deployment.operations, ["stop", "patch", "migrate", "start"]);
+});
+
+test("failed PostgreSQL startup blocks schema changes and restarts the previous application", async t => {
+  const f = await fixture(t);
+  await assert.rejects(runWindowsUpdater(f.args, {}, { ...f.options, patchBundledPostgres() {
+    throw new Error("database startup probe failed");
+  } }), /startup probe failed/);
+  assert.deepEqual(f.deployment.operations, ["stop", "start"]);
+});

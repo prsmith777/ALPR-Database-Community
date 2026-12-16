@@ -17,7 +17,7 @@ const deploymentRunbook = await readFile(
 
 test("bundled database services use the supported PostgreSQL release", () => {
   for (const source of [compose, databaseOnlyCompose]) {
-    assert.match(source, /image:\s*postgres:17\.10/);
+    assert.match(source, /image:\s*postgres:17\.12/);
     assert.doesNotMatch(source, /image:\s*postgres:13(?:\s|$)/);
   }
 });

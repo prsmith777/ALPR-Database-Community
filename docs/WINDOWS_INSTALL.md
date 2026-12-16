@@ -1,5 +1,15 @@
 # Install ALPR on Windows
 
+If an older installer stops downloading FFmpeg with HTTP 404, use the latest
+verified Setup release. Version 0.1.64 downloads the same pinned FFmpeg build
+from the publisher's GitHub release and verifies the checksum. Keep existing
+data and recovery files. If the problem persists, record the prerequisite,
+version, host and status shown by Setup.
+
+To install PostgreSQL 17.12 when upgrading an existing Windows installation,
+use the graphical installer for this release. Review the
+[database maintenance steps](WINDOWS_NATIVE.md#postgresql-17-maintenance).
+
 ALPR Database Community runs natively on **Windows 10 22H2, 64-bit (build
 19045)** and **Windows 11, 64-bit**. The same Community application runs on
 Linux. Windows Setup installs the application and required components and
