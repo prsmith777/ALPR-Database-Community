@@ -29,6 +29,9 @@ function ps(code) {
 assert.equal(ps("$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent());$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"), "True", "Approve the administrator prompt for this isolated SCM test");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.RUNNER_OS, "Windows");
+// The GitHub pwsh shell supplies PS7 module paths. Use the Windows PowerShell
+// system module directory for the nested 5.1 processes in this isolated fixture.
+process.env.PSModulePath = path.join(path.dirname(psExe), "Modules");
 const id = randomUUID().replaceAll("-", "");
 const names = { app: "ALPRTestApp" + id, database: "ALPRTestDatabase" + id, updater:"ALPRTestUpdater"+id };
 const root = path.join(process.env.ProgramData, "ALPR SCM Acceptance", id);
