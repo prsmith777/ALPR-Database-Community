@@ -1,0 +1,185 @@
+name: Community isolated upgrades 0.1.65
+on:
+  push:
+    branches: [codex/community-upgrade-checks-065]
+permissions:
+  contents: read
+env:
+  CANDIDATE: 375c1c25b9470838ab01e9fe491b4a2a7cbd8165
+  PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
+  NEXT_TELEMETRY_DISABLED: 1
+jobs:
+  docker-upgrade:
+    if: "!contains(github.event.head_commit.message, '[full-compose]') && !contains(github.event.head_commit.message, '[windows-only]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.CANDIDATE }}
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Upgrade populated Compose volume from 0.1.63 and reapply migrations
+      run: |
+        set -euo pipefail
+        export DB_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 COMPOSE_PROJECT_NAME=community064
+        echo "::add-mask::$DB_PASSWORD"
+        mkdir -p "$RUNNER_TEMP/baseline"
+        git archive "$PREVIOUS" docker-compose-dbonly.yml schema.sql migrations.sql | tar -x -C "$RUNNER_TEMP/baseline"
+        before() { docker compose -f "$RUNNER_TEMP/baseline/docker-compose-dbonly.yml" "$@"; }
+        after() { docker compose -f docker-compose-dbonly.yml "$@"; }
+        trap 'after down --volumes' EXIT
+        before up -d --wait db
+        before run --rm migrate > "$RUNNER_TEMP/initial.log" 2>&1 || { tail -40 "$RUNNER_TEMP/initial.log"; exit 1; }
+        query() { after exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
+        test "$(query 'show server_version_num')" = 170010
+        query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP); INSERT INTO public.storage_reconciliation_runs(status) VALUES ('running'); INSERT INTO public.storage_reconciliation_items(run_id,finding_type,relative_path,size_bytes,modified_at) SELECT max(id),'orphan-file','derived/old.jpg',1234,now() FROM public.storage_reconciliation_runs;"
+        before exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/before.dump"
+        before exec -T db pg_restore -l < "$RUNNER_TEMP/before.dump" > /dev/null
+        before stop db
+        after up -d --wait db
+        test "$(query 'show server_version_num')" = 170012
+        for n in 1 2; do
+          after run --rm migrate > "$RUNNER_TEMP/upgrade.log" 2>&1 || { tail -30 "$RUNNER_TEMP/upgrade.log"; exit 1; }
+          test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
+          test "$(query "SELECT orphan_files, orphan_bytes FROM public.storage_reconciliation_runs WHERE status='running'")" = '1|1234'
+          test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
+          test "$(query "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'idx_cleanup_%'")" = 11
+        done
+        echo 'Verified 17.10 -> 17.12, retained volumes and rows, 11 indexes and live counters across two migrations.'
+    - name: Historical Docker migration and recovery matrix
+      run: |
+        set -euo pipefail
+        yarn install --frozen-lockfile --ignore-scripts
+        export TMPDIR="$RUNNER_TEMP/matrix"
+        mkdir -p "$RUNNER_TEMP/pg-bin" "$TMPDIR"
+        docker run -d --rm --name pgtools --network host --user "$(id -u):$(id -g)" \
+          -v "$TMPDIR:$TMPDIR" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" postgres:17.12 sleep 1800
+        trap 'docker stop -t 1 pgtools' EXIT
+        for client in pg_dump pg_restore psql; do
+          cat > "$RUNNER_TEMP/pg-bin/$client" <<'CLIENT'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        exec docker exec -i -e PGPASSWORD -e PGSSLMODE -e PGCONNECT_TIMEOUT pgtools "$(basename "$0")" "$@"
+        CLIENT
+          chmod +x "$RUNNER_TEMP/pg-bin/$client"
+        done
+        export PATH="$RUNNER_TEMP/pg-bin:$PATH"
+        node scripts/test-community-upgrade-matrix.mjs
+  scm:
+    if: "!contains(github.event.head_commit.message, '[full-compose]') && !contains(github.event.head_commit.message, '[docker-only]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        source: ["0.1.63", "0.1.64", "combined"]
+    env:
+      SOURCE: ${{ matrix.source }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Build the exact candidate
+      shell: pwsh
+      run: |
+        git checkout --detach $env:CANDIDATE
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        corepack enable
+        corepack prepare yarn@1.22.22 --activate
+        yarn install --frozen-lockfile --ignore-scripts
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        node scripts/install-openvino-runtime.mjs
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        yarn package:windows --preview
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        git restore --source=$env:GITHUB_SHA -- scripts/test-windows-scm-runtime.mjs
+    - name: Fetch verified 0.1.63 and pinned prerequisites
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        . ./scripts/windows/Setup-Helpers.ps1
+        $cache = Join-Path $env:RUNNER_TEMP 'upgrade'
+        New-Item -ItemType Directory -Path $cache | Out-Null
+        $version = (git show "$($env:PREVIOUS):scripts/windows/setup-prerequisites.json" | Out-String | ConvertFrom-Json)
+        $pins = Get-Content -Raw scripts/windows/setup-prerequisites.json | ConvertFrom-Json
+        $old = @{version='0.1.63';url='https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.63/ALPR-Community-0.1.63-Windows-x64-Update.zip';sha256='02f2477d3ae73137732849f274d18e68451f7529e9ac3559c0f3d9c166eaaa47'}
+        if ($env:SOURCE -eq '0.1.64') {
+          $old = @{version='0.1.64';url='https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.64/ALPR-Community-0.1.64-Windows-x64-Update.zip';sha256='427131c2cfced8108d0f24e22514f17943cb6e2b985639ac37a6d1daf7ce3748'}
+        }
+        foreach ($item in @(@('old',$old,'community'),@('pg10',$version.postgresql,'postgresql'),@('pg12',$pins.postgresql,'postgresql'),@('ff',$pins.ffmpeg,'ffmpeg'))) {
+          $zip = Join-Path $cache ($item[0]+'.zip')
+          Write-Host "Downloading $($item[0])"
+          Get-SetupDownload $item[1] $zip $item[0] | Out-Null
+          Expand-SetupArchive $zip (Join-Path $cache $item[0]) $item[2]
+        }
+    - name: Test signed-in update, database patch, data preservation and rollback
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $cache = Join-Path $env:RUNNER_TEMP 'upgrade'
+        $env:SCM_PATCH_ZIP = Join-Path $cache 'pg12.zip'
+        $env:SCM_TARGET_BIN = Join-Path $cache 'pg12/pgsql/bin'
+        $package = (Get-ChildItem dist -Directory -Filter 'alpr-community-*-windows-x64').FullName
+        $ff = (Get-ChildItem "$cache/ff" -Recurse -Filter 'ffmpeg.exe').Directory.FullName
+        if ($env:SOURCE -eq '0.1.64') { $env:PREVIOUS='1a97390278ec7d3ebb2378d1d78a8e9b94ce2779' }
+        node scripts/test-windows-scm-runtime.mjs $package "$cache/old" "$cache/pg10/pgsql/bin" $ff "$cache/report.json"
+        $exitCode = $LASTEXITCODE
+        if (Test-Path "$cache/report.json") {
+          $report = Get-Content "$cache/report.json" -Raw | ConvertFrom-Json
+          $report | Select-Object status,cleanup,packages,serviceSecurity,postgresPatch,populatedCountValidation,upgradeRollback,retainedReinstall,browserUpdate | ConvertTo-Json -Depth 6
+          if ($report.status -ne 'passed') { exit 1 }
+        } else { throw 'Missing SCM report' }
+        exit $exitCode
+  full-compose:
+    if: "contains(github.event.head_commit.message, '[full-compose]') || contains(github.event.head_commit.message, '[all]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.CANDIDATE }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Build 0.1.63 and 0.1.65 and exercise the same named volumes
+      run: |
+        set -euo pipefail
+        export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community064
+        echo "::add-mask::$DB_PASSWORD"
+        echo "::add-mask::$ADMIN_PASSWORD"
+        export ALPR_UPDATE_HOST_GID=$(id -g)
+        mkdir -p update-control auth config storage
+        sudo chown 1000:1000 auth config storage
+        chmod 0770 update-control
+        trap 'docker compose down --volumes' EXIT
+        query() { docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
+        start_release() {
+          export ALPR_APP_IMAGE="alpr-ci:$1" ALPR_RELEASE_SHA="$1"
+          git checkout --detach "$1"
+          docker build --tag "$ALPR_APP_IMAGE" .
+          node scripts/verify-runtime-image.mjs "$ALPR_APP_IMAGE"
+          docker compose up -d --wait db
+          docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
+          docker compose up -d --no-deps app
+          curl -fsS --retry 30 --retry-connrefused --retry-all-errors --retry-delay 2 "http://127.0.0.1:$APP_PORT/api/health-check" | jq -e '.status=="ok"'
+          test "$(docker compose exec -T app node -p "require('./package.json').version")" = "$2"
+          test "$(query 'show server_version_num')" = "$3"
+        }
+        start_release "$PREVIOUS" 0.1.63 170010
+        docker compose exec -T app sh -ec "mkdir -p /app/storage/images; echo test-content > /app/storage/images/upgrade.jpg"
+        query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP);"
+        docker compose stop app
+        docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
+        docker compose exec -T db pg_restore -l < "$RUNNER_TEMP/prior.dump" > /dev/null
+        start_release "$CANDIDATE" 0.1.65 170012
+        test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
+        test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'
+        test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
+        echo 'Both application versions healthy. Same database and storage volumes preserved rows and image contents.'
