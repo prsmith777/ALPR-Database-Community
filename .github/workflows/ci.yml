@@ -391,7 +391,12 @@ jobs:
           persist-credentials: false
 
       - name: Build production Docker image
-        run: docker build --tag alpr-ci:${{ github.sha }} .
+        run: |
+          # An upgrade must build even when only the container can read its data.
+          mkdir auth config storage
+          trap 'chmod 0700 auth config storage' EXIT
+          chmod 000 auth config storage
+          docker build --tag alpr-ci:${{ github.sha }} .
 
       - name: Verify runtime-only image contents
         run: node scripts/verify-runtime-image.mjs alpr-ci:${{ github.sha }}

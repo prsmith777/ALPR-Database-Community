@@ -3,7 +3,6 @@
 # Not needed as we are bundling the whole app
 node_modules
 # Log files
-logs
 *.log
 npm-debug.log*
 pnpm-debug.log*
@@ -19,13 +18,15 @@ dist
 .env.*
 !.env.example
 
-config/*
-logs/*
-auth/*
-storage/*
-storage2/*
-update-control/*
-backups/*
+# Skip the directories themselves. The container owns these private mounts
+# and the host account building an upgrade may not be allowed to list them.
+config
+logs
+auth
+storage
+storage2
+update-control
+backups
 *.backup
 *.dump
 *.pgdump
