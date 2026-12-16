@@ -153,7 +153,7 @@ jobs:
         start_release() {
           export ALPR_APP_IMAGE="alpr-ci:$1" ALPR_RELEASE_SHA="$1"
           git checkout --detach "$1"
-          docker build --tag "$ALPR_APP_IMAGE" .
+          git archive --format=tar "$1" | docker build --tag "$ALPR_APP_IMAGE" -
           node scripts/verify-runtime-image.mjs "$ALPR_APP_IMAGE"
           docker compose up -d --wait db
           docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
