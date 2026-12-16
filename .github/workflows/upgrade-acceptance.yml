@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: 3cb0d7052c8071961016c57e2f7be3797eacf085
+  CANDIDATE: bd227a44c12576c3a5d74f7cb612bde8e431cd8e
   PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
