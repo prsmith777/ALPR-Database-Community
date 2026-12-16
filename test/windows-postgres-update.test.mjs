@@ -29,6 +29,7 @@ test("Windows reports the running server independently of the app version",async
   const query = async () => ({rows:[{server_version_num:"170010"}]});
   assert.deepEqual(await windowsPostgresStatus(snapshot,()=>({query})),
     {installed:"17.10",target:pin.version,available:true});
+  assert.equal((await windowsPostgresStatus(snapshot,()=>({query:async()=>({rows:[{server_version_num:"170012"}]})}))).available,false);
   assert.equal((await windowsPostgresStatus({...snapshot,busy:true},assert.fail)).available,false);
   assert.equal(await windowsPostgresStatus({deploymentProfile:"linux-docker"},assert.fail),null);
   assert.equal((await windowsPostgresStatus(snapshot,()=>{throw Error("offline")})).available,false);

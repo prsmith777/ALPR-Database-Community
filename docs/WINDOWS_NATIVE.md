@@ -143,8 +143,8 @@ Finish any previous application update first.
 1. In **Settings → Software Updates**, check for updates and install v0.1.65.
 2. If upgrading from 0.1.64 or earlier, the old updater installs the app first.
    After restart, look for **Bundled PostgreSQL** on the same page. If offered,
-   type the displayed confirmation and select **Update PostgreSQL**. The tag
-   identifies the installed package. This step leaves the app version and its
+   type **UPDATE POSTGRESQL** and select **Update PostgreSQL**.
+   This step leaves the app version and its
    rollback copy unchanged. You can also run it after accepting the app update.
 3. Check the running version, sign-in, older images and new reads before
    accepting the app update. If the download fails, check the updater log and

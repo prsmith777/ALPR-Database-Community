@@ -170,8 +170,11 @@ function WorkflowSteps({ workflow }) {
   );
 }
 
-function ConfirmationAction({ title, description, operation, target = null, buttonLabel, variant = "default", disabled, onSubmit }) {
-  const phrase = confirmationForCommunityUpdate(operation, target);
+function ConfirmationAction({ title, description, operation, target = null, databaseOnly = false, buttonLabel, variant = "default", disabled, onSubmit }) {
+  const confirmation = confirmationForCommunityUpdate(operation, target);
+  // Older Windows agents accept only exact-tag requests. Keep the human
+  // confirmation specific to the operation that will actually run.
+  const phrase = databaseOnly ? "UPDATE POSTGRESQL" : confirmation;
   const [value, setValue] = useState("");
   return (
     <div className="space-y-3 rounded-lg border p-4">
@@ -188,7 +191,7 @@ function ConfirmationAction({ title, description, operation, target = null, butt
         variant={variant}
         disabled={disabled || value !== phrase}
         onClick={() => {
-          onSubmit({ operation, target, confirmation: value });
+          onSubmit({ operation, target, confirmation: databaseOnly ? confirmation : value });
           setValue("");
         }}
       >
@@ -301,7 +304,8 @@ export default function SoftwareUpdatesPanel({ initialSnapshot, release }) {
               ) : (
                 <ConfirmationAction
                   title={`Update PostgreSQL to ${snapshot.postgres.target}`}
-                  description={`The confirmation uses your installed ALPR version. Only PostgreSQL changes. ALPR verifies the download, backs up the database and checks that the same database restarts. Your application rollback copy stays available.`}
+                  description="ALPR verifies the download, backs up the database and checks that the same database restarts. This preserves your existing application rollback copy."
+                  databaseOnly
                   operation="update"
                   target={`v${release.version}`}
                   buttonLabel="Update PostgreSQL"
