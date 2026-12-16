@@ -1,6 +1,6 @@
 # Community product roadmap
 
-Last reviewed: November 4, 2026
+Last reviewed: December 16, 2026
 
 ## Reliable upgrades and integration setup
 
@@ -168,8 +168,8 @@ credentials and enables them. They do not require extra ALPR host packages.
 - application storage, PostgreSQL, image-index, and growth observations;
 - configurable capacity and scheduler-liveness alerts through a ready email or
   webhook integration;
-- bounded read-only reconciliation and preview-first cleanup restricted to
-  reconciliation-confirmed generated derived orphans;
+- resumable read-only scans and confirmed background cleanup of unused
+  generated images with live progress and cancellation between batches,
 - optional separately approved automatic derived-orphan cleanup with a circuit
   breaker; it cannot delete source images or plate-read rows;
 - local-only operation by default, no usage telemetry, and no upload of plate

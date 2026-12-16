@@ -8,13 +8,16 @@ async function source(path) {
 
 test("ordinary settings pages do not wait for unrelated maintenance or identity inventories", async () => {
   const page = await source("app/settings/SettingsSectionPage.jsx");
+  const service = await source("lib/storage-maintenance-service.mjs");
+  assert.match(service, /view === "cleanup" \? getCleanupHealth\(pool\) : getStorageHealth\(\)/);
+  assert.match(service, /getStorageCleanupProgress[\s\S]*includeFindings: false/);
   assert.match(page, /needsSettings = canManageSettings/);
   assert.match(page, /needsSecurity = sectionId === "security"/);
   assert.match(page, /needsStorageMaintenance = canManageSettings[\s\S]*sectionId === "privacy"/);
   assert.match(page, /needsSettings \? getSettings\(\)/);
   assert.match(page, /canManageUsers && needsSecurity/);
-  assert.match(page, /needsStorageMaintenance \? getStorageMaintenanceOverview\(\)/);
-  assert.doesNotMatch(page, /canManageSettings \? getStorageMaintenanceOverview\(\)/);
+  assert.match(page, /needsStorageMaintenance \? getStorageMaintenanceOverview\(privacyView\)/);
+  assert.doesNotMatch(page, /canManageSettings \? getStorageMaintenanceOverview\(privacyView\)/);
 });
 
 test("Community Vehicle Setup loads only portable camera direction data", async () => {

@@ -162,3 +162,26 @@ test("ingestion no longer invokes cleanup and maintenance schema is dry-run cons
   assert.match(migrations, /CREATE TABLE IF NOT EXISTS public\.maintenance_job_state/);
   assert.match(migrations, /CHECK \(mode = 'dry-run'\)/);
 });
+
+test("an active file scan continues promptly without repeating expensive retention queries", async () => {
+  const callbacks = [];
+  let retentionCalls = 0;
+  let pages = 0;
+  await startMaintenanceRuntime({
+    stateHost: {}, env: {}, logger: null,
+    schedule(callback, delay) { callbacks.push({ callback, delay }); },
+    getDatabase: async () => ({}),
+    loadSettings: async () => ({}),
+    ensureState: async () => {},
+    ensureReconciliationState: async () => {},
+    getStorageBaseDir: async () => "storage",
+    recordHeartbeat: async () => {},
+    runDue: async () => { retentionCalls++; return { status: "not-due" }; },
+    runReconciliation: async () => ({ status: ++pages === 1 ? "running" : "completed" }),
+  });
+  await callbacks[0].callback();
+  assert.equal(callbacks[1].delay, 100);
+  await callbacks[1].callback();
+  assert.equal(retentionCalls, 1);
+  assert.equal(callbacks[2].delay, 60_000);
+});

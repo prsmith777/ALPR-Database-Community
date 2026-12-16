@@ -59,7 +59,7 @@ export default async function SettingsSectionPage({ sectionId, privacyView = "st
     canManageUsers && needsSecurity
       ? getIdentityAdminState()
       : Promise.resolve(personalIdentityState),
-    needsStorageMaintenance ? getStorageMaintenanceOverview() : Promise.resolve(null),
+    needsStorageMaintenance ? getStorageMaintenanceOverview(privacyView) : Promise.resolve(null),
   ]);
 
   if (needsSettings && !settings) {

@@ -284,7 +284,7 @@ test("automatic candidate transactions apply remaining-budget database timeouts"
   assert.deepEqual(calls[1].values, ["5000ms", "123456ms"]);
   assert.match(
     calls[2].sql,
-    /LOCK TABLE public\.plate_reads, public\.vehicle_image_assets, public\.vehicle_image_derivatives IN SHARE MODE/
+    /LOCK TABLE public\.plate_reads, public\.vehicle_image_assets, public\.vehicle_image_derivatives, public\.vehicle_overview_candidates, public\.camera_input_passages IN SHARE MODE/
   );
 });
 
@@ -362,7 +362,7 @@ test("PostgreSQL maintenance observability is read-only and highlights table deb
   let call = 0;
   const executor = { async query() {
     call += 1;
-    if (call === 1) return { rows: [{ database_name: "alpr", database_bytes: 123, stats_reset: null }] };
+    if (call === 1) return { rows: [{ database_name: "alpr", server_version: "17.12 (test build)", database_bytes: 123, stats_reset: null }] };
     if (call === 2) return { rows: [{ table_count: 2, live_tuples: 20_000, dead_tuples: 12_000 }] };
     if (call === 3) return { rows: [{ schemaname: "public", relname: "plate_reads", live_tuples: 20_000, dead_tuples: 12_000, dead_percent: 37.5 }] };
     return { rows: [{ transaction_id_age: 10_000, freeze_max_age: 200_000_000 }] };
@@ -370,6 +370,7 @@ test("PostgreSQL maintenance observability is read-only and highlights table deb
   const result = await getPostgresMaintenanceObservability({ executor });
   assert.equal(result.executionEnabled, false);
   assert.equal(result.tables[0].needsAttention, true);
+  assert.equal(result.serverVersion, "17.12");
   assert.equal(result.transactionIdAge, 10_000);
   const source = await readFile(new URL("../lib/postgres-maintenance-observability.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /VACUUM\s*\(|VACUUM\s+ANALYZE|spawn\(|exec\(/i);
@@ -397,8 +398,22 @@ test("schema and UI expose a separate admin permission and no backup/restore exe
   assert.match(actions, /setAutomaticStorageCleanupApproval[\s\S]*requirePermission\("maintenance\.automatic_cleanup\.approve"\)/);
   assert.match(panel, /ENABLE AUTOMATIC DERIVED CLEANUP|automatic\.activationConfirmation/);
   assert.match(panel, /PostgreSQL maintenance observability/);
-  assert.match(panel, /scheduler admits new candidates for at most five minutes/);
+  assert.match(panel, /stops taking new files after five minutes/);
   assert.match(panel, /\{automaticApproval\?\.enabled && \(/);
   assert.doesNotMatch(panel, /\{automaticApproval\?\.enabled && !automaticState\?\.circuitBreakerOpen/);
   assert.doesNotMatch(actions, /pg_dump|pg_restore|VACUUM\s+ANALYZE|docker\s+(?:rm|rmi)/i);
+});
+
+test("scheduled cleanup yields to a manual job even between batches", async () => {
+  const client = {
+    async query(sql) {
+      if (/storage_cleanup_automatic_approvals/.test(sql)) return { rows: [{ enabled: true }] };
+      if (/storage_cleanup_automatic_state/.test(sql)) return { rows: [{ next_run_at: new Date(0) }] };
+      if (/AS manual_active/.test(sql)) return { rows: [{ manual_active: true }] };
+      assert.doesNotMatch(sql, /INSERT|WITH eligible AS/);
+      return { rows: [] };
+    }
+  };
+  const claim = await automaticStorageCleanupInternals.claimAutomaticRun(client, new Date());
+  assert.equal(claim.status, "manual-cleanup");
 });

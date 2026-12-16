@@ -216,7 +216,7 @@ test("the health check uses the supported runtime and fails honestly", async () 
   const workflow = await fs.readFile(".github/workflows/health-check.yml", "utf8");
 
   assert.match(workflow, /node-version: "24"/);
-  assert.match(workflow, /image: postgres:17\.10/);
+  assert.match(workflow, /image: postgres:17\.12/);
   assert.match(workflow, /yarn install --frozen-lockfile/);
   assert.match(workflow, /--set ON_ERROR_STOP=1 --single-transaction/);
   assert.match(workflow, /MQTT_STATUS/);

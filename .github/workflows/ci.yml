@@ -99,7 +99,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:17.10
+        image: postgres:17.12
         env:
           POSTGRES_PASSWORD: fixture-test-password
           POSTGRES_USER: postgres
@@ -168,7 +168,7 @@ jobs:
             docker run --rm --network host \
               --volume "$PWD:/workspace:ro" \
               --env PGPASSWORD=fixture-test-password \
-              postgres:17.10 psql \
+              postgres:17.12 psql \
               --host 127.0.0.1 \
               --username postgres \
               --dbname "$database" \
@@ -391,7 +391,12 @@ jobs:
           persist-credentials: false
 
       - name: Build production Docker image
-        run: docker build --tag alpr-ci:${{ github.sha }} .
+        run: |
+          # An upgrade must build even when only the container can read its data.
+          mkdir auth config storage
+          trap 'chmod 0700 auth config storage' EXIT
+          chmod 000 auth config storage
+          docker build --tag alpr-ci:${{ github.sha }} .
 
       - name: Verify runtime-only image contents
         run: node scripts/verify-runtime-image.mjs alpr-ci:${{ github.sha }}
@@ -498,8 +503,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path .native-dependencies | Out-Null
           $archiveFile = Join-Path $PWD '.native-dependencies/postgresql17.zip'
-          Invoke-WebRequest -Uri 'https://get.enterprisedb.com/postgresql/postgresql-17.10-1-windows-x64-binaries.zip' -OutFile $archiveFile
-          if ((Get-FileHash -LiteralPath $archiveFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f9aafca58e7026a1ef2caeee711acf761671e57904d430adc85f468374f5a821') { throw 'PostgreSQL binary archive checksum mismatch' }
+          Invoke-WebRequest -Uri 'https://get.enterprisedb.com/postgresql/postgresql-17.12-4-windows-x64-binaries.zip' -OutFile $archiveFile
+          if ((Get-FileHash -LiteralPath $archiveFile -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8cc32b7b87f849fe02f53a07a08f5f3fea1941bd607d347f1454e0502806a08') { throw 'PostgreSQL binary archive checksum mismatch' }
           $destination = Join-Path $PWD '.native-dependencies/postgresql17'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($archiveFile)

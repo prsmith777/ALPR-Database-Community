@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.64 — 2026-12-16
+
+- Open **Settings → Storage & Privacy → Cleanup** to scan, preview and approve a large backlog of unused generated images. One confirmation starts a background job with progress, cancellation between batches and a fresh scan afterward. Existing automatic approvals retain their limits.
+- Use a saved cursor and indexed reference checks for large inventories. Migration 0078 adds indexes and initializes live progress counters. Allow time and disk space to build the indexes on the first upgrade. Plate reads, source photos and thumbnails stay in place.
+- Fix Docker upgrades on hosts where the build user cannot read the container’s private runtime folders. The image build now skips those folders entirely.
+- Fix the Windows FFmpeg 8.1.2 download and identify failed dependencies in Setup without exposing private download details.
+- Update Next.js to 15.5.31 and refresh vulnerable locked dependencies. Pin PostgreSQL 17.12 for bundled Docker images and Windows Setup. Use graphical Setup for Windows upgrades that need the PostgreSQL patch. The in-app updater preserves the installed database tools. See [update guidance](docs/UPDATES.md) for database maintenance.
+- Update User Guide 3.32 and the installation and recovery guides.
+
 ## 0.1.63 — 2026-11-18
 
 - Restore touch scrolling inside the Tags and Cameras dropdowns in mobile Recognition Feed search options, including long camera and tag lists.

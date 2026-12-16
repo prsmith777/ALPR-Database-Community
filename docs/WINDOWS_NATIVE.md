@@ -71,7 +71,7 @@ For a new installation:
 5. Wait for setup to finish. Click **Finish** to open ALPR in the browser.
    Sign in with that password; leave the username blank on the initial login.
 
-An internet connection is required. Setup downloads PostgreSQL 17.10 and FFmpeg
+An internet connection is required. Setup downloads PostgreSQL 17.12 and FFmpeg
 8.1.2 directly from their publishers using fixed versions and SHA-256 checksums.
 It installs the Microsoft Visual C++ x64 runtime when needed, verifying its
 checksum and Microsoft signature. If that component requires a reboot, restart
@@ -133,6 +133,32 @@ The runtime test signs in with the chosen password and requests every Settings
 page with the build checkout made unavailable. Release metadata uses a static
 JSON import so the standalone bundle carries its version rather than resolving
 package.json from the maintainer's machine.
+
+### PostgreSQL 17 maintenance
+
+**Use graphical Setup for this upgrade** if the bundled database needs the
+PostgreSQL 17.12 patch. Finish or roll back any pending app update, verify a
+separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0164).
+Allow downtime and disk space for the recovery dump, program copies and indexes.
+
+When upgrading from an earlier Community version, select **Update ALPR already
+installed on this computer**. Setup downloads and verifies PostgreSQL 17.12
+if the installed server is older. It stops the application, verifies the
+backup, stops the managed database service and swaps only the program files.
+Setup checks the new server version and data directory before migrations.
+If startup or verification fails, it tries to restore the previous program
+files and restart the old service. Keep the Setup log and the protected
+program copies for diagnosis. An application rollback after a successful
+database patch leaves the minor server update installed.
+
+New and retained-data installations also receive PostgreSQL 17.12. **Settings
+→ Software Updates** and same-version Setup runs preserve the installed
+database tools. If you already used the app updater, use the next newer
+graphical Setup or follow the documented retained-data recovery procedure
+with a verified backup. Manage external databases separately. Check sign-in,
+older images and new reads before accepting the application update. Confirm
+the running PostgreSQL version under **Settings → Storage & Privacy → Cleanup**
+in the PostgreSQL maintenance section.
 
 ### Supervised Settings repair
 

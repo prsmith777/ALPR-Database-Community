@@ -205,7 +205,7 @@ test("crop compatibility remains available without exposing private processing c
     source("app/settings/vehicle-intelligence/VehicleIntelligenceSectionPage.jsx"),
   ]);
   assert.match(cleanup, /public\.vehicle_image_derivatives/);
-  assert.match(cleanup, /vehicle_image_assets, public\.vehicle_image_derivatives IN SHARE MODE/);
+  assert.match(cleanup, /vehicle_image_assets, public\.vehicle_image_derivatives, public\.vehicle_overview_candidates, public\.camera_input_passages IN SHARE MODE/);
   assert.match(reconciliation, /vehicle-image-derivatives/);
   assert.match(reconciliation, /referenceType: "vehicle-image-derivative"/);
   assert.match(repository, /unique_preview_files/);

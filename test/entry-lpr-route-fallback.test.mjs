@@ -564,5 +564,6 @@ test("Entry fallback migration is additive, payload-shadow-first, and read-to-re
   assert.ok(sourceKindConstraints.every((match) => match[0].includes("'entry_overview_route_fallback'")));
   assert.match(migration, /target_read_id INTEGER NOT NULL REFERENCES public\.plate_reads/);
   assert.match(migration, /source_read_id INTEGER REFERENCES public\.plate_reads/);
-  assert.doesNotMatch(migration.slice(migration.indexOf("2026081004_entry_lpr_route_fallback") - 5_000), /vehicle_overview_candidates/);
+  const fallback = fs.readFileSync(path.join(ROOT, "migrations", "0042_2026081004_entry_lpr_route_fallback.sql"), "utf8");
+  assert.doesNotMatch(fallback, /vehicle_overview_candidates/);
 });

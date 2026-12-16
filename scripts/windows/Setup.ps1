@@ -79,6 +79,15 @@ try {
         Copy-Item -LiteralPath $PackageRoot -Destination $payload -Recurse
         if($UpdateExisting){
             Test-SetupPayload $payload $ManifestSha256
+            $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'setup-prerequisites.json') | ConvertFrom-Json
+            $target = Get-Content -Raw -LiteralPath (Join-Path $payload 'windows-package.json') | ConvertFrom-Json
+            if ([version]$target.version -gt [version]($existing.current.Split('-')[0]) -and
+                (Get-SetupPostgresVersion $existing.pgBin) -lt [version]$pins.postgresql.version) {
+                Progress 'Downloading the PostgreSQL 17 security update...'
+                Get-SetupDownload $pins.postgresql (Join-Path $work 'postgresql.zip') 'PostgreSQL'
+                $record.patchDatabase = $true
+                [IO.File]::WriteAllText($recordFile, ($record | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+            }
             Progress 'Your existing ALPR installation will be updated with an automatic recovery backup.'
             exit 0
         }
@@ -90,11 +99,11 @@ try {
         $pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'setup-prerequisites.json') | ConvertFrom-Json
         Progress 'Downloading the required database tools...'
         $pgArchive = Join-Path $work 'postgresql.zip'
-        Get-SetupDownload $pins.postgresql $pgArchive
+        Get-SetupDownload $pins.postgresql $pgArchive 'PostgreSQL'
         Expand-SetupArchive $pgArchive (Join-Path $work 'postgresql') 'postgresql'
-        Progress 'Downloading the required media tools...'
+        Progress 'Downloading FFmpeg media tools...'
         $ffArchive = Join-Path $work 'ffmpeg.zip'
-        Get-SetupDownload $pins.ffmpeg $ffArchive
+        Get-SetupDownload $pins.ffmpeg $ffArchive 'FFmpeg'
         Expand-SetupArchive $ffArchive (Join-Path $work 'ffmpeg') 'ffmpeg'
         $pgBin = Join-Path $work 'postgresql\pgsql\bin'
         $ffRoots = @(Get-ChildItem -LiteralPath (Join-Path $work 'ffmpeg') -Directory)
@@ -108,7 +117,7 @@ try {
         if ($needsVc) {
             Progress 'Installing the required Windows runtime...'
             $vcFile = Join-Path $work 'vc_redist.x64.exe'
-            Get-SetupDownload $pins.visualCpp $vcFile
+            Get-SetupDownload $pins.visualCpp $vcFile 'Microsoft Visual C++'
             $signature = Get-AuthenticodeSignature -LiteralPath $vcFile
             if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Windows runtime publisher verification failed' }
             $process = Start-Process -FilePath $vcFile -ArgumentList @('/install','/quiet','/norestart') -Wait -PassThru -WindowStyle Hidden
@@ -137,7 +146,9 @@ try {
         [void](Assert-ExistingSetup)
         Progress 'Creating a recovery backup and updating your existing ALPR installation...'
         $env:ALPR_WINDOWS_INSTALLATION="$env:ProgramFiles\ALPR Community\installation.json"
-        Native (Join-Path $payload 'runtime\node.exe') @((Join-Path $payload 'host\windows-enable-updates.mjs'),$payload,$record.manifestSha256)
+        $bridge = @((Join-Path $payload 'host\windows-enable-updates.mjs'),$payload,$record.manifestSha256)
+        if ($record.patchDatabase) { $bridge += '--patch-bundled-postgres' }
+        Native (Join-Path $payload 'runtime\node.exe') $bridge
         Test-InstalledSetupPayload $payload
         Write-Output 'ALPR_SETUP_COMPLETE:verified'
         exit 0

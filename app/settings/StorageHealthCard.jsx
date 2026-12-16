@@ -125,7 +125,7 @@ export default function StorageHealthCard({ snapshot, view = "all" }) {
           </div>
           <CardDescription className="mt-2">
             {view === "monitoring"
-              ? "Scheduled dry-run evidence and bounded storage reconciliation. This view cannot delete or modify data."
+              ? "Retention estimates and scan details. This section cannot delete or modify data."
               : "Capacity, database, capture, and vehicle-analysis measurements. This view cannot delete or modify data."}
           </CardDescription>
         </div>
@@ -337,7 +337,7 @@ export default function StorageHealthCard({ snapshot, view = "all" }) {
             <p className="mt-3 text-sm text-destructive">Last preview failed: {maintenance.lastError}</p>
           )}
           <p className="mt-3 text-xs text-muted-foreground">
-            Candidate totals use database references only. No recursive filesystem reconciliation is performed yet.
+            Retention estimates use database references only. They never schedule deletion. The separate file scan is shown below.
           </p>
         </section>
 
@@ -349,7 +349,7 @@ export default function StorageHealthCard({ snapshot, view = "all" }) {
                 Read-only storage reconciliation
               </h3>
               <p className="mt-1 text-sm text-muted-foreground">
-                A resumable bounded scan compares approved storage roots with database references without changing either one.
+                Totals describe this scan and may rise while it runs. The scan counts files before checking database paths. Only the cleanup preview shows what you can remove.
               </p>
             </div>
             <Badge variant={reconciliation?.status === "failed" ? "destructive" : "secondary"}>
@@ -422,7 +422,7 @@ export default function StorageHealthCard({ snapshot, view = "all" }) {
         <div className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-4 text-sm">
           <p className="font-medium text-blue-700 dark:text-blue-300">Measurement never performs cleanup</p>
           <p className="mt-1 text-muted-foreground">
-            Refresh, retention previews, reconciliation, and category measurement do not delete anything. Guarded cleanup is a separate confirmed action in Advanced Maintenance and is limited to generated, still-unreferenced derived files.
+            Refresh, retention previews, reconciliation, and category measurement do not delete anything. Cleanup requires separate confirmation on the Cleanup tab and is limited to generated, still-unreferenced derived files.
           </p>
         </div>
 

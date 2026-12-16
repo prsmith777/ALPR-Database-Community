@@ -49,7 +49,15 @@ function Assert-SetupServicesAbsent {
         if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'An ALPR service already exists. Use the ALPR update or repair installer instead of reinstalling.' }
     }
 }
-function Assert-ExistingSetup {
+function Get-SetupPostgresVersion([string]$Bin) {
+    $exe = Assert-SetupDirectory (Join-Path $Bin 'postgres.exe')
+    $versionText = & $exe --version
+    if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '^postgres \(PostgreSQL\) (17\.\d+)$') {
+        throw 'Setup requires the bundled PostgreSQL 17 server'
+    }
+    return [version]$Matches[1]
+}
+function Assert-ExistingSetup([int]$MaintenanceProcessId = 0) {
     $root=Assert-SetupDirectory "$env:ProgramFiles\ALPR Community"
     $data=Assert-SetupDirectory "$env:ProgramData\ALPR Community"
     $file=Assert-SetupDirectory (Join-Path $root 'installation.json')
@@ -70,7 +78,14 @@ function Assert-ExistingSetup {
         if($service.PathName -notmatch ('^(?:"'+[regex]::Escape($expected)+'"|'+[regex]::Escape($expected)+')(?:\s|$)')){throw 'An ALPR service belongs to another installation'}
         if($name -eq 'ALPRCommunityDatabase' -and $service.PathName -notmatch [regex]::Escape((Join-Path $data 'management\postgres'))){throw 'Database data directory differs'}
     }
-    if((Test-Path -LiteralPath (Join-Path $data 'management\updates\active.json')) -or (Test-Path -LiteralPath (Join-Path $data 'management\backups\maintenance.lock'))){throw 'Wait for the current backup or update to finish'}
+    $lock = Join-Path $data 'management\backups\maintenance.lock'
+    if (Test-Path -LiteralPath (Join-Path $data 'management\updates\active.json')) { throw 'Wait for the current backup or update to finish' }
+    if ($MaintenanceProcessId -gt 0) {
+        if ((Get-Content -LiteralPath $lock -Raw).Trim() -ne [string]$MaintenanceProcessId -or
+            (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId -ne $MaintenanceProcessId) {
+            throw 'Database update does not own the maintenance lock'
+        }
+    } elseif (Test-Path -LiteralPath $lock) { throw 'Wait for the current backup or update to finish' }
     return $record
 }
 function Get-RetainedSetup([string]$InstallRoot, [string]$DataRoot) {
@@ -206,15 +221,19 @@ function Test-SetupPayload([string]$PackageRoot, [string]$ManifestSha256) {
         }
     }
 }
-function Get-SetupDownload([object]$Pin, [string]$Destination) {
+function Open-SetupDownload([Uri]$Url) {
+    $request = [Net.HttpWebRequest]::Create($Url)
+    $request.Timeout = 30000; $request.ReadWriteTimeout = 30000
+    return $request.GetResponse()
+}
+function Get-SetupDownload([object]$Pin, [string]$Destination, [string]$Component) {
     if ($Pin.sha256 -notmatch '^[0-9a-f]{64}$' -or $Pin.url -notmatch '^https://') { throw 'Invalid prerequisite pin' }
+    $source = "$Component $($Pin.version) from $(([Uri]$Pin.url).Host)"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $response = $null; $inputStream = $null; $outputStream = $null
         try {
-            $request = [Net.HttpWebRequest]::Create($Pin.url)
-            $request.Timeout = 30000; $request.ReadWriteTimeout = 30000
-            $response = $request.GetResponse()
+            $response = Open-SetupDownload $Pin.url
             $inputStream = $response.GetResponseStream()
             $outputStream = [IO.File]::Create($Destination)
             $buffer = New-Object byte[] 1048576
@@ -228,16 +247,30 @@ function Get-SetupDownload([object]$Pin, [string]$Destination) {
                 }
             }
             $outputStream.Dispose(); $outputStream = $null
-            if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Pin.sha256) { throw 'Downloaded component failed verification' }
-            return
+            if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Pin.sha256) { return }
+            $reason = 'SHA-256 checksum mismatch'
         } catch {
-            if ($attempt -eq 3) { throw 'A required component could not be downloaded or verified. Check the internet connection and run Setup again.' }
-            Start-Sleep -Seconds $attempt
+            # Never copy a redirect URL, proxy details or raw server text into the support log.
+            $cause = $_.Exception.GetBaseException()
+            $reason = $cause.GetType().Name
+            if ($cause -is [Net.WebException]) {
+                $reason = $cause.Status.ToString()
+                if ($cause.Response -is [Net.HttpWebResponse]) {
+                    $status = [int]$cause.Response.StatusCode
+                    $cause.Response.Close()
+                    if ($status -in 404,410) {
+                        throw "$source is unavailable (HTTP $status). Check for a newer ALPR installer or report this missing download."
+                    }
+                    $reason = "HTTP $status"
+                }
+            }
         } finally {
             if ($outputStream) { $outputStream.Dispose() }
             if ($inputStream) { $inputStream.Dispose() }
             if ($response) { $response.Dispose() }
         }
+        if ($attempt -eq 3) { throw "Setup could not download or verify $source ($reason). Keep the setup log for support." }
+        Start-Sleep -Seconds $attempt
     }
 }
 function Expand-SetupArchive([string]$ArchiveFile, [string]$Destination, [ValidateSet('postgresql','ffmpeg','community')][string]$Kind) {
@@ -303,4 +336,38 @@ function Test-InstalledSetupPayload([string]$PackageRoot, [string]$InstallRoot =
     if ($running.current -ne $name -or $running.commit -ne $expected.commit -or $running.status -ne 'Running' -or $running.listenerOwned -ne $true) { throw 'The running application does not own the expected release listener' }
     Assert-SetupPortValues ([int]$installed.environment.PORT) ([int]($installed.environment.DB_HOST.Split(':')[-1]))
     Write-Output "ALPR_SETUP_PORT:$($installed.environment.PORT)"
+}
+
+# Both trees are on the same volume, under protected Program Files. Preserve
+# the old tree until the new service is running and answers the version probe.
+function Switch-SetupPostgres([string]$Prerequisites, [string]$Stage, [scriptblock]$StopDatabase, [scriptblock]$StartDatabase, [scriptblock]$ProbeDatabase) {
+    $parent = Assert-SetupDirectory $Prerequisites
+    $active = Assert-SetupDirectory (Join-Path $parent 'postgresql')
+    $candidate = Assert-SetupDirectory (Join-Path $Stage 'pgsql')
+    if ((Split-Path -Parent $Stage) -ne $parent -or (Split-Path -Leaf $Stage) -notmatch '^pg-update-[0-9a-f]{32}$') {
+        throw 'Unexpected PostgreSQL staging location'
+    }
+    $previous = Join-Path $Stage 'previous'
+    $failed = Join-Path $Stage 'failed'
+    if ((Test-Path -LiteralPath $previous) -or (Test-Path -LiteralPath $failed)) { throw 'PostgreSQL staging area already used' }
+    $saved = $false
+    $switched = $false
+    & $StopDatabase
+    try {
+        [IO.Directory]::Move($active, $previous)
+        $saved = $true
+        [IO.Directory]::Move($candidate, $active)
+        $switched = $true
+        & $StartDatabase
+        & $ProbeDatabase
+    } catch {
+        $original = $_
+        if ($switched) {
+            & $StopDatabase
+            [IO.Directory]::Move($active, $failed)
+        }
+        if ($saved) { [IO.Directory]::Move($previous, $active) }
+        & $StartDatabase
+        throw $original
+    }
 }

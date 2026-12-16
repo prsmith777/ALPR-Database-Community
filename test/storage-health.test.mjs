@@ -374,7 +374,7 @@ test("storage measurement stays read-only while maintenance controls are separat
     readFile(new URL("../app/actions.js", import.meta.url), "utf8"),
   ]);
 
-  assert.match(page, /needsStorageMaintenance \? getStorageMaintenanceOverview\(\)/);
+  assert.match(page, /needsStorageMaintenance \? getStorageMaintenanceOverview\(privacyView\)/);
   assert.match(settings, /<StorageHealthCard snapshot=\{initialStorageHealth\} view="storage" \/>/);
   assert.match(settings, /<StorageHealthCard snapshot=\{initialStorageHealth\} view="monitoring" \/>/);
   assert.match(card, /view === "monitoring" \? "Maintenance previews" : "Storage health"/);
@@ -387,9 +387,16 @@ test("storage measurement stays read-only while maintenance controls are separat
   assert.match(controls, /Review and confirm cleanup/);
   assert.match(controls, /Automatic derived-orphan cleanup/);
   assert.match(controls, /Default off, separately approved/);
-  assert.match(controls, /Cleanup safety status/);
-  assert.match(controls, /Derived-orphan safety policy/);
-  assert.match(controls, /Save cleanup safety policy/);
+  assert.match(controls, /Free up space/);
+  assert.match(controls, /Stop cleanup/);
+  assert.match(controls, /Start background cleanup/);
+  assert.match(controls, /Nothing to remove/);
+  for (const action of ["startStorageScan", "stopStorageCleanup", "readStorageCleanupProgress"]) {
+    const body = actions.split("export async function " + action + "(")[1]?.split("export async function")[0];
+    assert.match(body, /requirePermission\("maintenance\.manage"\)/);
+  }
+  assert.match(controls, /Minimum file age/);
+  assert.match(controls, /Save minimum age/);
   assert.match(actions, /saveStorageMaintenanceSettings[\s\S]*?requirePermission\("maintenance\.manage"\)/);
   assert.match(actions, /previewStorageCleanup[\s\S]*?requirePermission\("maintenance\.manage"\)/);
   assert.match(actions, /runConfirmedStorageCleanup[\s\S]*?requirePermission\("maintenance\.manage"\)/);
