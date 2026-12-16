@@ -145,7 +145,8 @@ jobs:
         echo "::add-mask::$DB_PASSWORD"
         echo "::add-mask::$ADMIN_PASSWORD"
         export ALPR_UPDATE_HOST_GID=$(id -g)
-        mkdir -p update-control
+        mkdir -p update-control auth config storage
+        sudo chown 1000:1000 auth config storage
         chmod 0770 update-control
         trap 'docker compose down --volumes' EXIT
         query() { docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
