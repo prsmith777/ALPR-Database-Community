@@ -2,10 +2,12 @@
 
 ## Preparing for v0.1.66
 
-This version is unreleased. Use the tagged commands below only after publication.
 Migration 0079 adds indexes for pending Axis events, open passages and receipt expiry.
 Allow time and disk space to build indexes over existing camera history.
-Existing Axis inputs keep their configuration and queued events.
+Existing Axis inputs keep their configuration and queued events. After the update,
+watch **Settings → Integrations → Camera Inputs** for the queue to drain.
+Leave inputs in place while waiting. Deleting an input cancels pending events.
+See [Axis camera troubleshooting](CAMERA_INPUTS.md) if the wait keeps growing.
 
 Verify a current backup and allow a maintenance window. If upgrading from before 0.1.64, migration 0078 builds
 indexes over stored image paths and scan results. Larger installations need

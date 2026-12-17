@@ -59,7 +59,7 @@ run the whole installer with `sudo`.
 
 ## Manual interactive installation
 
-Use the latest published stable tag. The v0.1.66 example below is for use after publication.
+Use the latest published stable tag.
 
 ```bash
 git clone https://github.com/prsmith777/ALPR-Database-Community.git

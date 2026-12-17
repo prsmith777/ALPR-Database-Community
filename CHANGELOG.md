@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.1.66 — Unreleased
+## 0.1.66 — 2026-12-17
 
 - Import Axis events from up to four independent cameras at once. Preserve vehicle order during retries and refill free slots as the queue drains.
 - Move seven-day receipt expiry off the import path. Migration 0079 indexes event references, pending work and open passages.
 - Reduce connection waits during simultaneous Blue Iris and Axis traffic by reusing the active transaction and releasing it before follow-up work.
 - Show pending events, the oldest wait, the last import and its processing delay in **Settings → Integrations → Camera Inputs**.
+- Keep existing camera settings, queued events and saved reads. See User Guide 3.34 and the [upgrade guide](docs/UPDATES.md#preparing-for-v0166) for migration timing and troubleshooting.
 
 ## 0.1.65 — 2026-12-16
 

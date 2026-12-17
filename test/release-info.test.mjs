@@ -31,8 +31,8 @@ test("release information resolves a commit-pinned deployment image", () => {
   });
 
   assert.equal(release.version, "0.1.66");
-  assert.equal(release.manualVersion, "3.33");
-  assert.equal(release.manualUpdatedAt, "December 16, 2026");
+  assert.equal(release.manualVersion, "3.34");
+  assert.equal(release.manualUpdatedAt, "December 17, 2026");
   assert.equal(release.gitSha, "8cd2fa8");
   assert.equal(release.channel, "staging");
   assert.equal(release.source, "commit-pinned image");
@@ -41,7 +41,7 @@ test("release information resolves a commit-pinned deployment image", () => {
     release.notes.title,
     "Axis camera processing and queue status"
   );
-  assert.equal(release.notes.publishedAt, null);
+  assert.equal(release.notes.publishedAt, "2026-12-17");
   assert.ok(release.notes.items.length >= 3);
   const notes = release.notes.items.join(" ");
   for (const feature of ["Axis", "Camera Inputs", "pending events", "import delay", "Blue Iris"]) {
