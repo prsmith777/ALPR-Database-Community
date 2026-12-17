@@ -30,21 +30,21 @@ test("release information resolves a commit-pinned deployment image", () => {
     ALPR_RELEASE_CHANNEL: "staging",
   });
 
-  assert.equal(release.version, "0.1.65");
-  assert.equal(release.manualVersion, "3.33");
-  assert.equal(release.manualUpdatedAt, "December 16, 2026");
+  assert.equal(release.version, "0.1.66");
+  assert.equal(release.manualVersion, "3.34");
+  assert.equal(release.manualUpdatedAt, "December 17, 2026");
   assert.equal(release.gitSha, "8cd2fa8");
   assert.equal(release.channel, "staging");
   assert.equal(release.source, "commit-pinned image");
   assert.equal(release.readOnly, true);
   assert.equal(
     release.notes.title,
-    "Windows PostgreSQL updates in Settings"
+    "Axis camera processing and queue status"
   );
-  assert.equal(release.notes.publishedAt, "2026-12-16");
+  assert.equal(release.notes.publishedAt, "2026-12-17");
   assert.ok(release.notes.items.length >= 3);
   const notes = release.notes.items.join(" ");
-  for (const feature of ["Software Updates", "Update PostgreSQL", "rollback copy", "PostgreSQL 17.12", "User Guide 3.33"]) {
+  for (const feature of ["Axis", "Camera Inputs", "pending events", "import delay", "Blue Iris"]) {
     assert.ok(notes.includes(feature), feature);
   }
 

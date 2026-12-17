@@ -3,6 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatDelay } from "@/lib/camera-inputs/delay.mjs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -73,6 +74,8 @@ export function CameraInputs() {
   const [brokerDraft, setBrokerDraft] = useState(null);
   const [origin, setOrigin] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [stale, setStale] = useState(false);
+  const hasAxis = inputs.some((input) => input.source === "axis");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteError, setDeleteError] = useState("");
   const deleteTrigger = useRef(null);
@@ -87,6 +90,32 @@ export function CameraInputs() {
     setOrigin(window.location.origin);
     void load().catch((error) => setMessage(error.message));
   }, [load]);
+  useEffect(() => {
+    if (!hasAxis) return;
+    let active = true;
+    let timer;
+    async function refreshQueues() {
+      try {
+        if (document.hidden) return;
+        const result = await api("/api/camera-inputs/status");
+        if (!active) return;
+        const status = new Map(result.inputs.map((row) => [row.id, row]));
+        setInputs((current) => current.map((input) =>
+          status.has(input.id) ? { ...input, ...status.get(input.id) } : input,
+        ));
+        setStale(false);
+      } catch {
+        if (active) setStale(true);
+      } finally {
+        if (active) timer = setTimeout(refreshQueues, 5000);
+      }
+    }
+    timer = setTimeout(refreshQueues, 5000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [hasAxis]);
   useEffect(() => {
     if (!listening) return;
     let active = true;
@@ -222,6 +251,16 @@ export function CameraInputs() {
           </div>
         </CardHeader>
         <CardContent>
+          {hasAxis && (
+            <div className="mb-3 space-y-1 text-sm text-muted-foreground">
+              <p>
+                Axis status refreshes every 5 seconds. Pending includes events being processed.
+                Oldest shows how long the first pending event has waited.
+                Import delay measures time from receipt to the last saved read or correction.
+              </p>
+              {stale && <p role="status" className="text-destructive">Axis status may be out of date. Retrying…</p>}
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
@@ -231,6 +270,8 @@ export function CameraInputs() {
                   <th className="p-2">Delivery</th>
                   <th className="p-2">Status</th>
                   <th className="p-2">Last event</th>
+                  {hasAxis && <th className="p-2">Axis queue</th>}
+                  {hasAxis && <th className="p-2">Last imported</th>}
                   <th className="p-2">Actions</th>
                 </tr>
               </thead>
@@ -260,6 +301,32 @@ export function CameraInputs() {
                       ) : null}
                     </td>
                     <td className="p-2">{date(input.last_received_at)}</td>
+                    {hasAxis && (
+                      <td className="whitespace-nowrap p-2 tabular-nums">
+                        {input.source !== "axis" ? "—" : (
+                          <>
+                            <div>{input.pending_count ?? 0} pending</div>
+                            {input.pending_count > 0 && (
+                              <div className="text-xs text-muted-foreground">
+                                Oldest {formatDelay(input.oldest_pending_ms)}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </td>
+                    )}
+                    {hasAxis && (
+                      <td className="p-2 tabular-nums">
+                        {input.source !== "axis" ? "—" : (
+                          <>
+                            <div>{input.last_imported_at ? date(input.last_imported_at) : "No imports yet"}</div>
+                            <div className="whitespace-nowrap text-xs text-muted-foreground">
+                              Import delay {formatDelay(input.last_import_delay_ms)}
+                            </div>
+                          </>
+                        )}
+                      </td>
+                    )}
                     <td className="p-2">
                       <div className="flex flex-wrap gap-2">
                         <Button

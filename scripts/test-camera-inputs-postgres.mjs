@@ -56,7 +56,8 @@ try {
     "SELECT * FROM public.camera_inputs WHERE id=$1", [upgradeId],
   )).rows[0];
   assert.equal(upgradeDeletedAt, null);
-  assert.deepEqual(afterUpgrade, beforeUpgrade, "Upgrading a populated installation preserves existing camera configuration");
+  assert.deepEqual(afterUpgrade, { ...beforeUpgrade, last_import_delay_ms: null },
+    "Upgrading keeps the existing input and leaves its first delay measurement unknown");
   const [
     { processPlateRead, processCameraDirection },
     { default: storage },
@@ -386,7 +387,7 @@ try {
   });
   runtime.repository.mqttInputs = async () => [];
   try {
-    await runtime.tick();
+    await runtime.finalize();
   } finally {
     await runtime.stop();
   }
@@ -774,6 +775,61 @@ try {
   assert.equal((await pool.query("SELECT connection_status FROM public.camera_inputs WHERE camera_name='Legacy Delete' AND deleted_at IS NOT NULL")).rows[0].connection_status, "deleted");
   await pool.query(migrations);
   assert.equal(await repository.get(removable.id), null, "Repeated migrations preserve deletion");
+  // A delayed NEW must not be overtaken by an UPDATE/LOST on the same car,
+  // even across workers. Other cars on that input can still make progress.
+  const ordered = (await repository.save({
+    camera_name: "Ordering", source: "axis", transport: "http", device_id: "012345ABCD12",
+  })).input;
+  const excluded = (await repository.queueStatus()).filter(row => row.id !== ordered.id).map(row => row.id);
+  const first = await repository.receive(ordered, body(ordered, {
+    plateText: "ORDER1", carID: "200", capture_timestamp: "1793310100000",
+  }), "http");
+  const later = await repository.receive(ordered, body(ordered, {
+    plateText: "ORDER2", carID: "200", capture_timestamp: "1793310100500", carState: "lost",
+  }), "http");
+  const sample = async () => (await repository.queueStatus()).find(row => row.id === ordered.id);
+  // Existing receipts queued before migration 0079 have only their JSON key.
+  await pool.query("UPDATE camera_input_events SET queue_car_id=NULL WHERE id=$1", [first.eventId]);
+  const waiting = await sample();
+  assert.equal(waiting.pending_count, 2);
+  assert.equal(waiting.last_import_delay_ms, null);
+  assert.ok(Number(waiting.oldest_pending_ms) >= 0);
+  assert.ok(!("credential_hash" in waiting) && !("payload" in waiting));
+  assert.equal((await repository.claimBatch(4, [...excluded, ordered.id])).length, 0);
+  const contested = (await Promise.all([
+    repository.claimBatch(4, excluded), repository.claimBatch(4, excluded),
+  ])).flat();
+  assert.deepEqual(contested.map(row => row.id), [first.eventId]);
+  const held = contested[0];
+  assert.equal((await repository.claimBatch(4, excluded)).length, 0);
+  await repository.fail(held);
+  const independent = await repository.receive(ordered, body(ordered, {
+    plateText: "OTHER1", carID: "201", capture_timestamp: "1793310100600",
+  }), "http");
+  const [other] = await repository.claimBatch(4, excluded);
+  assert.equal(other.id, independent.eventId);
+  await processor.process(other);
+  assert.equal((await repository.claimBatch(4, excluded)).length, 0);
+  await pool.query("UPDATE camera_input_events SET next_attempt_at=now() WHERE id=$1", [held.id]);
+  const [reclaimed] = await repository.claimBatch(4, excluded);
+  assert.equal(reclaimed.id, first.eventId);
+  assert.notEqual(held.lease_token, reclaimed.lease_token);
+  await repository.defer(held);
+  await processor.process(held);
+  assert.equal((await sample()).pending_count, 2, "expired lease cannot import or unlock a new claim");
+  assert.equal((await repository.claimBatch(4, excluded)).length, 0);
+  await processor.process(reclaimed);
+  const [last] = await repository.claimBatch(4, excluded);
+  assert.equal(last.id, later.eventId);
+  await processor.process(last);
+  const done = await sample();
+  assert.equal(done.pending_count, 0);
+  assert.equal(done.oldest_pending_ms, null);
+  assert.ok(done.last_imported_at && done.last_import_delay_ms !== null);
+  const orderedResults = (await pool.query(
+    "SELECT plate_number FROM plate_reads WHERE camera_name='Ordering' ORDER BY timestamp",
+  )).rows.map(row => row.plate_number);
+  assert.deepEqual(orderedResults, ["ORDER2", "OTHER1"]);
   console.log(
     "PASS: real PostgreSQL schema/upgrade, Blue Iris compatibility, Axis HTTP/MQTT deduplication, corrections, images, finalization, rollback/retry, camera input deletion, in-flight synchronization, history preservation and safe replacement.",
   );

@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { HomeAssistantDisplayService } from "../lib/home-assistant-display.mjs";
+import { CameraInputRepository } from "../lib/camera-inputs/repository.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -108,6 +109,45 @@ export async function exerciseBrowser(config) {
     await admin.getByLabel("Password",{exact:true}).fill(password);
     await admin.getByRole("button",{name:"Sign in",exact:true}).click();
     await admin.waitForURL(url=>url.pathname!=="/login");
+    // Hold a receipt until the table has rendered, then let the real worker
+    // import it. The five-second status poll must refresh without a reload.
+    assert.equal((await fetch(origin+"/api/camera-inputs/status")).status,401);
+    const inputs = new CameraInputRepository(config.pool);
+    const { input } = await inputs.save({
+      camera_name: "Queue fixture", source: "axis", transport: "http",
+      device_id: "ABCDEF000066", enabled: false,
+    });
+    const client = await config.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE camera_inputs SET enabled=TRUE WHERE id=$1", [input.id]);
+      const repository = new CameraInputRepository(client);
+      const receipt = await repository.receive({ ...input, enabled: true }, {
+        plateText: "QUEUE66", carID: "66", carState: "new",
+        capture_timestamp: String(Date.now()-72*60000), camera_info: { SerialNumber: input.device_id },
+      }, "http");
+      await client.query(`UPDATE camera_input_events SET received_at=now()-interval '72 minutes',
+        next_attempt_at=now()+interval '1 hour' WHERE id=$1`, [receipt.eventId]);
+      await client.query("UPDATE camera_inputs SET last_received_at=now()-interval '72 minutes' WHERE id=$1", [input.id]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    await admin.goto(origin+"/settings/integrations/camera-inputs");
+    const camera = admin.getByRole("row").filter({ hasText: "Queue fixture" });
+    await camera.getByText("1 pending").waitFor();
+    await camera.getByText("Oldest 1h 12m").waitFor();
+    await camera.getByText("No imports yet").waitFor();
+    await admin.screenshot({path:path.join(home,"axis-waiting.png"),fullPage:true});
+    await config.pool.query("UPDATE camera_input_events SET next_attempt_at=now() WHERE input_id=$1", [input.id]);
+    await camera.getByText("0 pending").waitFor({ timeout: 20000 });
+    await camera.getByText("Import delay 1h 12m").waitFor();
+    assert.equal(await camera.getByText("No imports yet").count(), 0);
+    await admin.screenshot({path:path.join(home,"axis-queue.png"),fullPage:true});
+    console.log("Axis camera queue: authenticated status, automatic refresh and measured import delay passed");
     await admin.goto(origin+"/settings/home-assistant");
     await admin.getByLabel("Home Assistant origin",{exact:true}).fill(parentOrigin);
     await admin.getByLabel("Display name",{exact:true}).fill("Created through settings");

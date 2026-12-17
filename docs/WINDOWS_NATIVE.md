@@ -136,11 +136,11 @@ package.json from the maintainer's machine.
 
 ### PostgreSQL 17 maintenance
 
-Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0165).
+Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0166).
 Allow downtime and disk space for the recovery dump and program copies.
 Finish any previous application update first.
 
-1. In **Settings → Software Updates**, check for updates and install v0.1.65.
+1. In **Settings → Software Updates**, check for updates and install v0.1.66.
 2. If upgrading from 0.1.64 or earlier, the old updater installs the app first.
    After restart, look for **Bundled PostgreSQL** on the same page. If offered,
    type **UPDATE POSTGRESQL** and select **Update PostgreSQL**.

@@ -1,7 +1,7 @@
 # Install ALPR on Windows
 
 If an older installer stops downloading FFmpeg with HTTP 404, use the latest
-verified Setup release. Version 0.1.65 downloads the same pinned FFmpeg build
+verified Setup release. Version 0.1.66 downloads the same pinned FFmpeg build
 from the publisher's GitHub release and verifies the checksum. Keep existing
 data and recovery files. If the problem persists, record the prerequisite,
 version, host and status shown by Setup.

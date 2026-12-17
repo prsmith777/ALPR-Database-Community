@@ -60,6 +60,16 @@ The subscriber saves a validated event to PostgreSQL before acknowledging QoS 1 
 - An optional raw Axis ROI ID limits imports to one area of interest. Blank accepts every ROI; the raw event ID may differ from the camera UI's displayed AOI number.
 - Receipt metadata is retained for seven days. Embedded image data is removed after import, including earlier buffered observations in finalized mode. Saved plate and scene images use application storage. Recent events display thumbnails only beside the latest observation for a passage, so an earlier plate value is not paired with a later corrected image. Pending finalization retains the required image-bearing receipt.
 
+## Checking for a backlog
+
+In **Settings → Integrations → Camera Inputs**, Axis counters refresh every five seconds while the page is visible.
+
+- **Last event** shows when ALPR received an event. The Recognition Feed uses the camera’s capture time for the start of the passage.
+- **Axis queue** counts received events still awaiting processing, including active imports and retries. **Oldest** shows the age of the oldest pending receipt. A count that keeps rising along with its age indicates a backlog.
+- **Last imported** shows the last saved read or correction. **Import delay** measures the time from receiving that observation to saving it. A dash means no measurement is available yet. Finalized mode can have zero pending receipts while a passage waits for Lost or the inactivity timeout.
+
+For a persistent delay, compare the camera clock with the server clock and check **Listen for event**. Include the release, processing mode, queue count, oldest wait and last import delay when reporting the issue. Avoid deleting inputs to clear a backlog because deletion cancels pending events.
+
 ## Compatibility and validation
 
 The integration targets documented ALPV AllPlates MQTT events and ALPV HTTP JSON/multipart push formats. Firmware/app versions can vary. No Axis hardware was available during implementation; transport emulation and automated tests do not replace camera-specific compatibility verification.
@@ -72,5 +82,7 @@ node --experimental-loader ./scripts/camera-inputs-test-loader.mjs scripts/test-
 ```
 
 Do not point that verification at an application database. It exercises the actual shared ingestion service, migrations, images, source compatibility, deduplication, corrections, and rollback/retry behavior.
+
+With the same isolated server and explicit port, run `yarn test:camera-inputs:stress` to simulate 30 Axis HTTP inputs and six Blue Iris camera names. Each round submits New, Update and Lost, duplicate deliveries and 12 Blue Iris reads. The test upgrades a synthetic history of 100,000 passages, checks saved images and corrections, then drops its temporary database. Set `AXIS_STRESS_ROUNDS` (default 12), `AXIS_STRESS_INTERVAL_MS` (default 2000, zero for a burst) and `AXIS_STRESS_DETAIL=1` for larger JPEGs. Timing results depend on the host.
 
 Sources: [Axis License Plate Verifier manual](https://help.axis.com/en-us/axis-license-plate-verifier), [ALPV event API](https://developer.axis.com/vapix/applications/license-plate-verifier-api/), [MQTT Event Bridge](https://developer.axis.com/vapix/network-video/mqtt-event-bridge/), [Axis OS MQTT behavior](https://help.axis.com/en-us/axis-os-knowledge-base).
