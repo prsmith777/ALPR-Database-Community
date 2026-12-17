@@ -9636,3 +9636,44 @@ $source_f43cc4c00f2d1634$;
   END IF;
 END;
 $migration$;
+
+-- 0079_2026121701_axis_queue.sql
+DO $migration$
+DECLARE recorded_hash TEXT;
+BEGIN
+  SELECT sql_sha256 INTO recorded_hash FROM public.schema_migrations WHERE version = '2026121701_axis_queue';
+  IF FOUND THEN
+    IF recorded_hash IS NOT NULL AND recorded_hash <> 'ae51650eb1ca68b94d93c2bcd946b5034909a41a419ffa3aa1ed369dcb897279' THEN
+      RAISE EXCEPTION 'Applied migration checksum differs: 2026121701_axis_queue';
+    END IF;
+    IF recorded_hash IS NULL THEN
+      UPDATE public.schema_migrations SET sql_sha256 = 'ae51650eb1ca68b94d93c2bcd946b5034909a41a419ffa3aa1ed369dcb897279' WHERE version = '2026121701_axis_queue';
+    END IF;
+  ELSE
+    EXECUTE $source_ae51650eb1ca68b9$-- migration: 2026121701_axis_queue
+-- Deleting expired receipts must not scan every passage for every foreign key check.
+CREATE INDEX IF NOT EXISTS idx_camera_input_passage_last_event
+    ON public.camera_input_passages(last_event_id);
+CREATE INDEX IF NOT EXISTS idx_camera_input_open_passages
+    ON public.camera_input_passages(last_seen, id)
+    WHERE read_id IS NULL AND NOT finalized;
+-- Keep the small vehicle key separate so claims need not decompress images
+-- for each candidate camera. Existing pending receipts use the JSON fallback.
+ALTER TABLE public.camera_input_events ADD COLUMN IF NOT EXISTS queue_car_id VARCHAR(64);
+CREATE INDEX IF NOT EXISTS idx_camera_input_pending_order
+    ON public.camera_input_events(input_id, id) INCLUDE (received_at)
+    WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_camera_input_pending_car
+    ON public.camera_input_events(input_id, (COALESCE(queue_car_id, payload->>'carId')), id)
+    WHERE status = 'pending';
+ALTER TABLE public.camera_inputs ADD COLUMN IF NOT EXISTS last_import_delay_ms BIGINT;
+INSERT INTO public.schema_migrations(version,description) VALUES
+ ('2026121701_axis_queue','Index Axis receipt expiry, vehicle ordering and open passages. Record import delay.');
+$source_ae51650eb1ca68b9$;
+    IF NOT EXISTS (SELECT 1 FROM public.schema_migrations WHERE version = '2026121701_axis_queue') THEN
+      RAISE EXCEPTION 'Migration did not record completion: 2026121701_axis_queue';
+    END IF;
+    UPDATE public.schema_migrations SET sql_sha256 = 'ae51650eb1ca68b94d93c2bcd946b5034909a41a419ffa3aa1ed369dcb897279' WHERE version = '2026121701_axis_queue';
+  END IF;
+END;
+$migration$;

@@ -108,7 +108,9 @@ export default function ReleaseInformationCard({ release, deploymentProfile }) {
       <Card>
         <CardHeader>
           <CardTitle>{release.notes.title}</CardTitle>
-          <CardDescription>Published {release.notes.publishedAt}</CardDescription>
+          <CardDescription>
+            {release.notes.publishedAt ? `Published ${release.notes.publishedAt}` : "Unreleased build"}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <ul className="list-disc space-y-2 pl-5 text-sm text-muted-foreground">

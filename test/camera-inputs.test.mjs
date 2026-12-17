@@ -337,6 +337,7 @@ test("only exact Axis receiver routes bypass browser authentication; administrat
   );
   for (const path of [
     "/api/camera-inputs",
+    "/api/camera-inputs/status",
     `/api/camera-inputs/${input.id}/events`,
     `/api/camera-inputs/axis/${input.id}/extra`,
     "/api/camera-inputs/axis/not-a-uuid",
