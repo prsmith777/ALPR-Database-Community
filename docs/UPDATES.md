@@ -1,8 +1,9 @@
 # Updating ALPR Database Community
 
-## Preparing for v0.1.66
+## Preparing for v0.1.67
 
-Migration 0079 adds indexes for pending Axis events, open passages and receipt expiry.
+Upgrading from v0.1.66 requires no new migration. For earlier installations,
+migration 0079 adds indexes for pending Axis events, open passages and receipt expiry.
 Allow time and disk space to build indexes over existing camera history.
 Existing Axis inputs keep their configuration and queued events. After the update,
 watch **Settings → Integrations → Camera Inputs** for the queue to drain.
@@ -28,6 +29,51 @@ Review affected configuration and extensions and reindex any affected indexes.
 If you use incremental backups, take a new full backup after the update before
 creating more increments. A 17.x minor update does not require a major-version
 conversion.
+
+### If v0.1.66 reports a decrease in camera_input_events
+
+The camera worker can expire processed receipts older than seven days during
+Technical system checks. These are separate from saved plate reads. Version
+0.1.67 checks missing receipt IDs against the checksum-verified backup. Pending
+events, recent receipts, and the last event of an unfinished passage stay
+protected. Inspecting a large backup can take time.
+
+In **Settings → Software Updates**, run Technical system checks again. If they
+pass, complete the real-use checks, accept v0.1.66 and install v0.1.67 there.
+If you already accepted v0.1.66, use the normal in-app update.
+
+If **only** `camera_input_events` still fails on Linux Docker, v0.1.66 blocks
+checking for new releases until validation passes. Keep the backup and the
+running containers. As the installation owner, open a terminal in the existing
+checkout and run this once. Use the same backup directory and update-control
+settings as the installed agent.
+
+```bash
+alpr_check_axis() (
+  set -Eeuo pipefail
+  download_dir="$(mktemp -d /tmp/alpr-maintenance-download.XXXXXX)"
+  trap 'rm -rf -- "$download_dir"' EXIT
+  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67"
+  curl -fLsS --retry 3 "$asset_base/community-maintenance.sh" -o "$download_dir/community-maintenance.sh"
+  curl -fLsS --retry 3 "$asset_base/community-maintenance.sh.sha256" -o "$download_dir/community-maintenance.sh.sha256"
+  (cd "$download_dir" && sha256sum --check --strict community-maintenance.sh.sha256)
+  bash "$download_dir/community-maintenance.sh" --recover-axis
+)
+alpr_check_axis
+unset -f alpr_check_axis
+```
+
+Type **VALIDATE v0.1.66** when prompted. This runs the corrected checks from
+a temporary directory. It keeps the existing checkout, backup and original
+counts. Wait for success, refresh **Software Updates**, verify sign-in,
+search, ingestion, images and restart health, then **Accept update**.
+Select **Check for updates** and install v0.1.67. Complete its checks too.
+If validation fails again or another table is listed, keep the backup and
+contact support. Do not edit updater state or delete camera data to unblock it.
+
+On Windows, allow automatic recovery to finish if it starts. Check for
+v0.1.67 through Software Updates from the restored release. If v0.1.66 is still blocked on receipt counts, follow the
+[Windows validation recovery instructions](WINDOWS_NATIVE.md#recovering-a-blocked-v0166-validation).
 
 ## Community updates
 
@@ -78,7 +124,7 @@ shown on the GitHub Releases page, rather than deploying moving `main`:
 ```bash
 git clone https://github.com/prsmith777/ALPR-Database-Community.git
 cd ALPR-Database-Community
-git checkout --detach v0.1.66
+git checkout --detach v0.1.67
 ./alpr-community install
 ```
 
@@ -119,7 +165,7 @@ alpr_native_update() (
   set -Eeuo pipefail
   download_dir="$(mktemp -d /tmp/alpr-maintenance-download.XXXXXX)"
   trap 'rm -rf -- "$download_dir"' EXIT
-  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.66"
+  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh" -o "$download_dir/community-maintenance.sh"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh.sha256" -o "$download_dir/community-maintenance.sh.sha256"
   (cd "$download_dir" && sha256sum --check --strict community-maintenance.sh.sha256)
@@ -130,7 +176,7 @@ unset -f alpr_native_update
 ```
 
 The launcher verifies the canonical repository and exact released tag, loads the
-fixed tools outside your checkout, and asks for **INSTALL v0.1.66**. It uses the
+fixed tools outside your checkout, and asks for **INSTALL v0.1.67**. It uses the
 same guarded backup/install workflow and does not reset or reinstall your system.
 It temporarily stops only this installation's matching per-user systemd update
 agent, then restarts it with the installed code. Keep the terminal open and do

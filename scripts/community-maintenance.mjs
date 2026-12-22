@@ -4,7 +4,7 @@ import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { runUpdaterCommand } from "./community-updater.mjs";
+import { communityUpdaterInternals, runUpdaterCommand } from "./community-updater.mjs";
 import { submitCommunityUpdateRequest } from "../lib/community-update-control.mjs";
 import { acquireAgentLock, processCommunityUpdateRequest } from "./community-update-agent.mjs";
 
@@ -31,7 +31,12 @@ export async function runMaintenance(root, target, options = {}) {
   const service = options.systemctl || systemctl;
   const log = options.logger || console;
   const state = await updater(["status"], environment, { root, logger: { log() {} } });
-  if (state && !["accepted", "rolled-back"].includes(state.status)) {
+  const recovery = options.recoverAxis === true;
+  if (recovery) {
+    if (state?.status !== "validation-failed" || state.target?.tag !== "v0.1.66" || !state.backup?.dumpSha256) {
+      throw new Error("Axis recovery requires a failed v0.1.66 validation with its original backup");
+    }
+  } else if (state && !["accepted", "rolled-back"].includes(state.status)) {
     throw new Error("Finish or roll back the current update first. Retain its backup.");
   }
   for (const file of ["request.json", "request-active.json"]) {
@@ -44,10 +49,13 @@ export async function runMaintenance(root, target, options = {}) {
     const serviceRoot = service(["show", "--property=WorkingDirectory", "--value"]);
     if (resolve(serviceRoot) !== root) throw new Error("The update service belongs to another installation");
   }
-  log.log("This will back up and update this installation to " + target + ".");
+  const confirmation = recovery ? "VALIDATE v0.1.66" : "INSTALL " + target;
+  log.log(recovery
+    ? "This will repeat Technical system checks on v0.1.66 using its existing backup. It does not install or accept an update."
+    : "This will back up and update this installation to " + target + ".");
   log.log("It temporarily stops this installation's update service, then restarts it. Do not use the browser update controls meanwhile.");
-  const answer = await options.confirm("Type INSTALL " + target + " to continue: ");
-  if (answer.trim() !== "INSTALL " + target) return { cancelled: true };
+  const answer = await options.confirm("Type " + confirmation + " to continue: ");
+  if (answer.trim() !== confirmation) return { cancelled: true };
   await mkdir(directory, { recursive: true, mode: 0o770 });
   const releaseMaintenanceLock = await acquireAgentLock(directory, "maintenance.lock");
   let releaseAgentLock;
@@ -62,7 +70,15 @@ export async function runMaintenance(root, target, options = {}) {
     for (const file of ["request.json", "request-active.json"]) {
       if (await exists(join(directory, file))) throw new Error("A browser request arrived; restart the service and finish it first.");
     }
-    await submitCommunityUpdateRequest({
+    if (recovery) {
+      const current = await updater(["status"], environment, { root, logger: { log() {} } });
+      if (JSON.stringify(current) !== JSON.stringify(state)) throw new Error("The pending update changed during confirmation");
+      const installed = communityUpdaterInternals.exactCurrentRelease(options.runner, root);
+      if (installed.tag !== state.target.tag || installed.commit !== state.target.commit) {
+        throw new Error("Installed release differs from the pending v0.1.66 update");
+      }
+    }
+    await submitCommunityUpdateRequest(recovery ? { operation: "validate" } : {
       operation: "update", target, confirmation: "INSTALL " + target,
     }, {
       directory, requireAgentOnline: false,
@@ -86,9 +102,10 @@ export async function runMaintenance(root, target, options = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    if (process.argv.length !== 4) throw new Error("Use the verified community-maintenance.sh launcher from the installation directory");
+    const recoverAxis = process.argv.length === 5 && process.argv[4] === "--recover-axis";
+    if (process.argv.length !== 4 && !recoverAxis) throw new Error("Use the verified community-maintenance.sh launcher from the installation directory");
     if (userInfo().uid === 0) throw new Error("Run as the installation owner, not root");
-    await runMaintenance(process.argv[2], process.argv[3], { confirm: (question) => terminal.question(question) });
+    await runMaintenance(process.argv[2], process.argv[3], { recoverAxis, confirm: (question) => terminal.question(question) });
   } catch (error) {
     console.error("Maintenance stopped safely: " + error.message);
     process.exitCode = 1;

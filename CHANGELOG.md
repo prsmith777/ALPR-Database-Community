@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.67 — 2026-12-22
+
+- Check missing Axis receipts against the verified rollback backup. Only completed receipts past the seven-day retention period can be missing. Keep pending and recent events, unfinished passages and saved reads protected.
+- Pause automatic receipt expiry during in-app update checks. If Linux Docker v0.1.66 is stuck on `camera_input_events`, use the [one-time recovery check](docs/UPDATES.md#if-v0166-reports-a-decrease-in-camera_input_events), then accept and update through Software Updates.
+- Remove the unused raw HTML dependency that pulled in vulnerable parse5 (GHSA-wp8c-jm64-5g84). No database migration is required from v0.1.66. See User Guide 3.35.
+
 ## 0.1.66 — 2026-12-17
 
 - Import Axis events from up to four independent cameras at once. Preserve vehicle order during retries and refill free slots as the queue drains.

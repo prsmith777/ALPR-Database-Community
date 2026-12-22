@@ -39,6 +39,7 @@ import { fileURLToPath } from "node:url";
 const fixture = process.env.MAINTENANCE_FIXTURE_ROOT;
 assert.equal(process.argv[2], join(fixture, "installation"));
 assert.equal(process.argv[3], process.env.MAINTENANCE_FIXTURE_TAG);
+assert.equal(process.argv[4], process.env.RECOVERY_FLAG);
 assert.ok(!fileURLToPath(import.meta.url).startsWith(join(fixture, "installation")));
 writeFileSync(join(fixture, "called"), "verified isolated driver");
 STUB
@@ -60,4 +61,6 @@ bash "$repository_root/community-maintenance.sh" --help
 bash "$repository_root/community-maintenance.sh"
 [[ -f "$fixture/called" ]]
 [[ -z "$(find "$fixture/installation" -mindepth 1 -print -quit)" ]]
+RECOVERY_FLAG=--recover-axis bash "$repository_root/community-maintenance.sh" --recover-axis
+if bash "$repository_root/community-maintenance.sh" --recover-axis unexpected; then exit 1; fi
 echo 'maintenance_launcher_origin_tag_cleanliness_isolation=passed'

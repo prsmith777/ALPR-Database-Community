@@ -30,21 +30,21 @@ test("release information resolves a commit-pinned deployment image", () => {
     ALPR_RELEASE_CHANNEL: "staging",
   });
 
-  assert.equal(release.version, "0.1.66");
-  assert.equal(release.manualVersion, "3.34");
-  assert.equal(release.manualUpdatedAt, "December 17, 2026");
+  assert.equal(release.version, "0.1.67");
+  assert.equal(release.manualVersion, "3.35");
+  assert.equal(release.manualUpdatedAt, "December 22, 2026");
   assert.equal(release.gitSha, "8cd2fa8");
   assert.equal(release.channel, "staging");
   assert.equal(release.source, "commit-pinned image");
   assert.equal(release.readOnly, true);
   assert.equal(
     release.notes.title,
-    "Axis camera processing and queue status"
+    "Axis update checks and security fix"
   );
-  assert.equal(release.notes.publishedAt, "2026-12-17");
+  assert.equal(release.notes.publishedAt, "2026-12-22");
   assert.ok(release.notes.items.length >= 3);
   const notes = release.notes.items.join(" ");
-  for (const feature of ["Axis", "Camera Inputs", "pending events", "import delay", "Blue Iris"]) {
+  for (const feature of ["Axis", "rollback backup", "pending events", "v0.1.66", "parse5"]) {
     assert.ok(notes.includes(feature), feature);
   }
 

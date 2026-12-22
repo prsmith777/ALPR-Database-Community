@@ -3,14 +3,15 @@ set -Eeuo pipefail
 
 # One-time bridge for installations whose already-loaded updater predates native
 # identity retirement. Download this release asset outside the checkout.
-release_tag="v0.1.66"
+release_tag="v0.1.67"
 if [[ "${1:-}" == "--help" ]]; then
   echo "Run from the existing ALPR Community checkout as its installation owner."
   echo "Loads verified $release_tag maintenance tools separately, then asks before updating."
+  echo "Use --recover-axis only to repeat failed v0.1.66 camera receipt checks before updating through the app."
   echo "Does not roll back, accept, clean up, or bypass validation."
   exit 0
 fi
-[[ $# == 0 ]] || { echo "This launcher accepts only --help." >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && "$1" == --recover-axis ) ]] || { echo "This launcher accepts only --help or --recover-axis." >&2; exit 1; }
 installation_dir="$(git rev-parse --show-toplevel)"
 origin="$(git -C "$installation_dir" remote get-url origin)"
 case "$origin" in
@@ -53,4 +54,4 @@ mkdir "$tool_dir/source"
 git -C "$installation_dir" archive --format=tar "$release_commit" > "$tool_dir/source.tar"
 tar -xf "$tool_dir/source.tar" -C "$tool_dir/source"
 echo "Verified $release_tag ($release_commit). The installed checkout has not been changed."
-"$node_binary" "$tool_dir/source/scripts/community-maintenance.mjs" "$installation_dir" "$release_tag"
+"$node_binary" "$tool_dir/source/scripts/community-maintenance.mjs" "$installation_dir" "$release_tag" "$@"

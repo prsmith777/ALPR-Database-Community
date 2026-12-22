@@ -1,3 +1,4 @@
+import { checkReceiptLoss } from "./camera-receipt-validation.mjs";
 import {assertNoPendingPortChange} from "./windows-database-port.mjs";
 import { cp, lstat, mkdir, open, readFile, readdir, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -85,7 +86,7 @@ async function migrationPlan(deployment, target) {
 async function validate(deployment, state) {
   if (!["validating","validation-failed","ready-for-acceptance"].includes(state?.status)) throw new Error("No update is ready to validate");
   try {
-    await verifyBackup(deployment, state);
+    const backup = await verifyBackup(deployment, state);
     const installed = JSON.parse(await readFile(deployment.installationFile, "utf8"));
     if (installed.current !== state.target.name) throw new Error("Active release differs from update target");
     const manifest = await verifyWindowsPackage(path.join(deployment.releaseRoot, installed.current), { allowPreview: state.target.channel === "preview" });
@@ -93,6 +94,16 @@ async function validate(deployment, state) {
     const { health, running } = await verifyRunningRelease(deployment, state.target.name, state.target.commit);
     const counts = await deployment.counts();
     const comparison = countValidation(state.backup.counts, counts, { workersRunning: state.migration?.validation?.passed === true });
+    if (state.migration?.validation?.passed && comparison.losses.some(item => item.table === "camera_input_events")) {
+      const { pgBin, environment } = deployment.installation;
+      const receiptCheck = await checkReceiptLoss(comparison.losses, state.backup.counts, path.join(backup, "postgres.dump"), {
+        pgBin, port: environment.DB_HOST.split(":")[1], password: environment.DB_PASSWORD,
+      });
+      if (receiptCheck) {
+        comparison.receiptCheck = receiptCheck;
+        comparison.losses = [];
+      }
+    }
     // Persist failed counts before throwing, so automatic rollback retains the
     // table-specific evidence. No row contents or credentials enter this record.
     state.validation = { health, running, completedAt: new Date().toISOString(), counts, ...comparison };

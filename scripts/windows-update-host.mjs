@@ -4,16 +4,24 @@ import path from "node:path";
 import { assertRealDirectory } from "./windows-deployment.mjs";
 import { verifyWindowsPackage, hashFile } from "./windows-native-package.mjs";
 
-export async function refreshWindowsUpdateHost(installationFile) {
+export async function refreshWindowsUpdateHost(installationFile, receiptRepair = null) {
   const installation=JSON.parse(await readFile(installationFile,"utf8"));
   const root=path.dirname(installationFile);
   if (installation.installRoot !== root || installation.profile !== "windows-native" || !/^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(installation.current)) throw new Error("Invalid host refresh identity");
-  const selected=path.join(root,"releases",installation.current);
+  const selected=receiptRepair?.packageRoot || path.join(root,"releases",installation.current);
   const manifest=await verifyWindowsPackage(selected,{allowPreview:true});
+  if (receiptRepair && (!installation.current.startsWith("0.1.66-") ||
+      manifest.commit !== receiptRepair.commit || manifest.version !== "0.1.67" ||
+      await hashFile(path.join(selected,"windows-package.json")) !== receiptRepair.manifestSha256)) throw new Error("Unexpected validation repair release");
   await assertRealDirectory(root);
   const backup=path.join(installation.dataRoot,"management","backups",`host-code-${randomUUID()}`);
   await mkdir(backup,{recursive:true}); await assertRealDirectory(backup);
-  for (const [name,hash] of Object.entries(manifest.files)) {
+  // The old worker revalidates on acceptance. Install the dependency first,
+  // then replace only the validator. Keep the selected app and rollback intact.
+  const files = receiptRepair ? ["host/camera-receipt-validation.mjs", "host/windows-maintenance.mjs"] : Object.keys(manifest.files);
+  for (const name of files) {
+    const hash = manifest.files[name];
+    if (!hash) throw new Error("Missing host repair file");
     if (!/^host\/[a-zA-Z0-9-]+\.(mjs|ps1)$/.test(name) && !/^lib\/community-update-(control|shape)\.mjs$/.test(name)) continue;
     const destination=path.join(root,...name.split("/"));
     const parent=path.dirname(destination); await mkdir(parent,{recursive:true}); await assertRealDirectory(parent);
