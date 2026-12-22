@@ -136,11 +136,11 @@ package.json from the maintainer's machine.
 
 ### PostgreSQL 17 maintenance
 
-Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0166).
+Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0167).
 Allow downtime and disk space for the recovery dump and program copies.
 Finish any previous application update first.
 
-1. In **Settings → Software Updates**, check for updates and install v0.1.66.
+1. In **Settings → Software Updates**, check for updates and install v0.1.67.
 2. If upgrading from 0.1.64 or earlier, the old updater installs the app first.
    After restart, look for **Bundled PostgreSQL** on the same page. If offered,
    type **UPDATE POSTGRESQL** and select **Update PostgreSQL**.
@@ -590,8 +590,10 @@ decreased counts stop the update and trigger recovery.
 
 After startup, completed direction reevaluation/failure work and expired login
 limits/sessions may legitimately reduce those four working tables. This is
-allowed only after the stopped-application checkpoint passed; all other table
-counts and all stored-file hashes remain protected. A missing working table
+allowed only after the stopped-application checkpoint passed. If camera receipt
+counts fall after startup, the verified backup must show that every missing ID
+was completed over seven days ago and was not needed by an unfinished passage.
+All other table counts and all stored-file hashes remain protected. A missing working table
 still fails validation. Failed before/after counts and affected table names are
 kept in the protected updater state even after automatic rollback.
 
@@ -633,3 +635,40 @@ stopping ALPR. If automatic recovery needs administrator assistance, preserve
 the installation and protected updater logs; do not delete configuration files
 or reinstall with an empty database. After updating from a release without the
 database-port capability, restart Windows once to activate the control.
+
+### Recovering a blocked v0.1.66 validation
+
+Normally Windows rolls back an unsuccessful installation automatically. In that
+case check for the next release in **Settings → Software Updates**. Use this
+one-time repair only when v0.1.66 is still installed and repeating Technical
+system checks or accepting it fails solely on `camera_input_events`.
+
+Keep the current backup. Wait for maintenance to finish. In an administrator
+PowerShell window, run the following from a local folder with space to unpack
+the official Windows update. It verifies the archive, pauses the updater
+service, repeats the checks, and replaces only the two validation modules on
+success. The application stays on v0.1.66.
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $base = 'https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67'
+  $name = 'ALPR-Community-0.1.67-Windows-x64-Update'
+  $meta = Invoke-RestMethod "$base/$name.json"
+  if ($meta.tag -ne 'v0.1.67' -or $meta.channel -ne 'stable' -or $meta.archive.name -ne "$name.zip") { throw 'Unexpected release' }
+  $work = New-Item -Type Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))
+  $zip = Join-Path $work.FullName "$name.zip"
+  Invoke-WebRequest "$base/$name.zip" -OutFile $zip -UseBasicParsing
+  if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $meta.archive.sha256) { throw 'Checksum mismatch' }
+  $tool = Join-Path $work.FullName 'tools'
+  Expand-Archive -LiteralPath $zip -DestinationPath $tool
+  $env:ALPR_WINDOWS_INSTALLATION = "$env:ProgramFiles\ALPR Community\installation.json"
+  & "$tool\runtime\node.exe" "$tool\host\windows-enable-updates.mjs" $tool $meta.manifestSha256 --recover-axis
+  if ($LASTEXITCODE) { throw 'Keep your backup and contact support.' }
+  Write-Output "Verified. You can remove the temporary download folder $work."
+}
+```
+
+After success, refresh **Software Updates**. Confirm the real-use checks,
+accept v0.1.66 and install v0.1.67 through the app. If another check fails,
+keep the rollback folder and contact support before taking further action.

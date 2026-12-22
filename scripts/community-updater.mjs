@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { checkReceiptLoss } from "./camera-receipt-validation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import {
@@ -345,7 +346,7 @@ function databaseSize(runner, root) {
   return Number(result);
 }
 
-function exactCurrentRelease(runner, root) {
+function exactCurrentRelease(runner = defaultRunner, root = repositoryRoot) {
   const dirty = git(runner, root, ["status", "--porcelain", "--untracked-files=no"], { quiet: true });
   if (dirty) throw new Error("the installation has tracked local changes; update from a clean release checkout");
   const tag = git(runner, root, ["describe", "--tags", "--exact-match", "--match", "v[0-9]*"], { quiet: true });
@@ -738,7 +739,10 @@ async function validateUpdate(environment = process.env, options = {}) {
         await nativeIdentityInstalled((sql) => psql(runner, root, sql), counts)
       ));
     }
-    if (losses.length > 0) {
+    const receiptCheck = compareVersionTags(state.target.tag, "v0.1.66") >= 0
+      ? await checkReceiptLoss(losses, state.backup.counts, state.backup.dumpPath, { root })
+      : null;
+    if (losses.length > 0 && !receiptCheck) {
       throw new Error(`post-update row counts decreased: ${losses.map(({ table }) => table).join(", ")}`);
     }
     const storage = await storageInventory(join(root, "storage"));
@@ -750,6 +754,7 @@ async function validateUpdate(environment = process.env, options = {}) {
       health: { status: health?.status || "unknown" },
       counts,
       storage,
+      ...(receiptCheck && { receiptCheck }),
       retiredDerivedRows,
     };
     state.status = "ready-for-acceptance";

@@ -46,6 +46,34 @@ test("maintenance stops only the matching service, updates, publishes acceptance
   });
 });
 
+test("Axis recovery only revalidates the same failed 0.1.66 target and publishes the result to the app", async () => {
+  await fixture(async ({ root, options, operations, services }) => {
+    const commit = "a".repeat(40);
+    const state = { status: "validation-failed", target: { tag: "v0.1.66", commit }, backup: { dumpSha256: "b".repeat(64) } };
+    const recover = () => runMaintenance(root, "v0.1.67", options);
+    options.recoverAxis = true;
+    options.runner = (_, args) => ({ status: "", describe: "v0.1.66", "rev-parse": commit, show: '{"version":"0.1.66"}' })[args[0]];
+    options.confirm = async () => "VALIDATE v0.1.66";
+    await assert.rejects(recover(), /requires a failed/);
+    options.updater = async args => {
+      if (args[0] === "status") return structuredClone(state);
+      operations.push(args);
+      return { ...state, status: "ready-for-acceptance" };
+    };
+    options.confirm = async () => { state.target.tag = "v0.1.65"; return "VALIDATE v0.1.66"; };
+    await assert.rejects(recover(), /changed during confirmation/);
+    await assert.rejects(recover(), /requires a failed/);
+    state.target.tag = "v0.1.66";
+    options.confirm = async () => "VALIDATE v0.1.66";
+    assert.equal((await recover()).updaterStatus, "ready-for-acceptance");
+    assert.deepEqual(operations, [["validate"]]);
+    assert.equal(services.at(-1), "start");
+    const result = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
+    assert.equal(result.activeUpdateTag, "v0.1.66");
+    assert.equal(result.phase, "succeeded");
+  });
+});
+
 test("maintenance refuses unfinished updates and pending browser requests before changes", async () => {
   await fixture(async ({ root, options, operations, services, setStatus }) => {
     setStatus("validation-failed");
