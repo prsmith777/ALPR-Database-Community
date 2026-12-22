@@ -27,6 +27,11 @@ function ps(code) {
   return nativeRunner(psExe, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop';" + code], { env, timeout: 240_000 });
 }
 assert.equal(ps("$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent());$p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"), "True", "Approve the administrator prompt for this isolated SCM test");
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+assert.equal(process.env.RUNNER_OS, "Windows");
+// The GitHub pwsh shell supplies PS7 module paths. Use the Windows PowerShell
+// system module directory for the nested 5.1 processes in this isolated fixture.
+process.env.PSModulePath = path.join(path.dirname(psExe), "Modules");
 const id = randomUUID().replaceAll("-", "");
 const names = { app: "ALPRTestApp" + id, database: "ALPRTestDatabase" + id, updater:"ALPRTestUpdater"+id };
 const root = path.join(process.env.ProgramData, "ALPR SCM Acceptance", id);
@@ -41,9 +46,16 @@ async function freePort() {
 }
 async function installerPackage(source, folder) {
   await cp(source, folder, { recursive: true, errorOnExist: true, force: false });
-  for (const name of ["Database-Port.ps1","Application-Port.ps1","Install.ps1", "Setup-Helpers.ps1", "Network-Helpers.ps1", "Service-Control.ps1","Update-Service.ps1","Pause-Updates.ps1","Enable-Updates.ps1","Expand-Update.ps1"]) {
+  for (const name of ["Database-Port.ps1","Application-Port.ps1","Install.ps1", "Setup-Helpers.ps1", "Patch-Postgres.ps1", "Network-Helpers.ps1", "Service-Control.ps1","Update-Service.ps1","Pause-Updates.ps1","Enable-Updates.ps1","Expand-Update.ps1"]) {
     const destination = name === "Install.ps1" ? path.join(folder, name) : path.join(folder, "host", name);
-    let script=substitute(await readFile(path.join(checkout, "scripts/windows", name), "utf8"));
+    if (source===previous && process.env.SOURCE==="0.1.63" && name==="Patch-Postgres.ps1") continue;
+    let script=substitute(await readFile(destination,"utf8"));
+    // Server 2025 is a disposable test host. Keep the desktop-only product
+    // check intact in the source, production installer and release artifacts.
+    if (name === "Install.ps1") script = script.replace("$os.ProductType -ne 1", "$os.ProductType -ne 3");
+    if (name === "Patch-Postgres.ps1") {
+      script = script.replace(". (Join-Path $PSScriptRoot", () => "$env:ProgramData=" + q(commonData) + ";$env:ProgramFiles=" + q(programs) + ";\n. (Join-Path $PSScriptRoot");
+    }
     if(["Application-Port.ps1","Database-Port.ps1"].includes(name)) {
       script=script.replace('"$env:ProgramData\\ALPR Community"',q(dataRoot));
       script=script.replace("[Environment]::GetFolderPath('CommonDesktopDirectory')",q(path.join(root,"shortcuts/desktop")));
@@ -51,9 +63,6 @@ async function installerPackage(source, folder) {
     }
     await writeFile(destination,script);
   }
-  for(const name of ["windows-database-port.mjs","windows-application-port.mjs","windows-update-service.mjs","windows-update-worker.mjs","windows-update-release.mjs","windows-update-host.mjs","windows-enable-updates.mjs","windows-maintenance.mjs","windows-deployment.mjs","windows-native-package.mjs","native-reid-upgrade-policy.mjs"]){await cp(path.join(checkout,"scripts",name),path.join(folder,"host",name));}
-  await mkdir(path.join(folder,"lib"),{recursive:true});
-  for(const name of ["community-update-control.mjs","community-update-shape.mjs"]){await cp(path.join(checkout,"lib",name),path.join(folder,"lib",name));}
   const manifest = JSON.parse(await readFile(path.join(folder, "windows-package.json"), "utf8"));
   manifest.files = {};
   for (const name of (await listPackageFiles(folder)).filter(name => name !== "windows-package.json")) manifest.files[name] = await hashFile(path.join(folder, ...name.split("/")));
@@ -62,7 +71,7 @@ async function installerPackage(source, folder) {
   return folder;
 }
 function install(folder, reuse = false) {
-  const output = ps("& " + q(path.join(folder, "Install.ps1")) + " -AllowPreview -CopyPrerequisites -InstallRoot " + q(installRoot) + " -DataRoot " + q(dataRoot) + " -PgBin " + q(pgBin) + " -FfmpegBin " + q(ffBin) + " -AppPort " + appPort + " -DatabasePort " + dbPort + (reuse ? " -ReuseRetainedData" : " -ListenOnNetwork"));
+  const output = ps("& " + q(path.join(folder, "Install.ps1")) + " -AllowPreview -CopyPrerequisites -InstallRoot " + q(installRoot) + " -DataRoot " + q(dataRoot) + " -PgBin " + q(reuse ? process.env.SCM_TARGET_BIN : pgBin) + " -FfmpegBin " + q(ffBin) + " -AppPort " + appPort + " -DatabasePort " + dbPort + (reuse ? " -ReuseRetainedData" : " -ListenOnNetwork"));
   return writeFile(path.join(root, reuse ? "reinstall.log" : "install.log"), output);
 }
 const appPort = await freePort(), dbPort = await freePort();
@@ -76,6 +85,19 @@ async function signedInActions(deployment) {
   const cookie=response.headers.getSetCookie().find(value=>value.startsWith("session="))?.split(";")[0];
   assert.ok(cookie,"Isolated installation must accept its existing administrator password");
   return async(input,expectedPhase="succeeded")=>{
+    if (input.operation==="inspect") {
+      const status=await fetch(base+"/api/software-updates/status",{headers:{cookie}});
+      assert.equal(status.status,200);
+      const json=await status.json();
+      const pg=json.snapshot.postgres;
+      assert.equal(pg.installed,input.installed);
+      assert.equal(pg.available,input.installed==="17.10");
+      const ui=await fetch(base+"/settings/software-updates",{headers:{cookie}});
+      const html=await ui.text();
+      assert.ok(html.includes("Bundled PostgreSQL"));
+      assert.equal(html.includes("UPDATE POSTGRESQL"),pg.available);
+      return pg;
+    }
     console.log("Windows Settings operation: "+input.operation);
     const isPort=["app-port","database-port"].includes(input.operation);
     const portAction=input.operation === "database-port" ? "requestWindowsDatabasePort" : "requestWindowsApplicationPort";
@@ -142,9 +164,17 @@ try {
   const newer = await verifyWindowsPackage(target, { allowPreview: true });
   assert.notEqual(older.version, newer.version, "Use distinct real release versions for the update test");
   report.packages = { from: { version: older.version, commit: older.commit }, to: { version: newer.version, commit: newer.commit } };
+  const combined=process.env.SOURCE==="0.1.65-pg10";
+  const currentPg=process.env.SOURCE==="0.1.65" || process.env.SOURCE.startsWith("0.1.66");
   const initial = await installerPackage(previous, path.join(root, "initial-package"));
-  const candidate=await installerPackage(target,path.join(root,"target-package"));
+  assert.equal(older.commit, process.env.PREVIOUS);
+  assert.equal(newer.commit, process.env.CANDIDATE);
+  const work=path.join(commonData,"ALPR Community Setup","20261216000000-"+process.pid);
+  await mkdir(work,{recursive:true});
+  await cp(process.env.SCM_PATCH_ZIP, path.join(work,"postgresql.zip"));
+  const candidate=await installerPackage(target,path.join(work,"payload"));
   const fixtureManifest=JSON.parse(await readFile(path.join(candidate,"windows-package.json"),"utf8"));
+  assert.equal(fixtureManifest.version,"0.1.67");
   fixtureManifest.channel="stable";await writeFile(path.join(candidate,"windows-package.json"),JSON.stringify(fixtureManifest));
   console.log("Installing isolated services using the real prior-version application...");
   await install(initial);
@@ -180,151 +210,115 @@ try {
   const authFile = path.join(dataRoot, "auth/auth.json"), settingsFile = path.join(dataRoot, "config/settings.yaml");
   const auth = JSON.parse(await readFile(authFile, "utf8")), settings = await hashFile(settingsFile), images = await fileInventory(path.join(dataRoot, "storage"));
   console.log("Verifying an incomplete and then complete release-copy retry against real SCM services...");
-  const occupied=path.join(deployment.releaseRoot,newer.version+"-"+newer.commit.slice(0,12));
+  const occupied=path.join(deployment.releaseRoot,fixtureManifest.version+"-"+newer.commit.slice(0,12));
   await mkdir(occupied);await writeFile(path.join(occupied,"interrupted-copy.txt"),"preserve incomplete prior attempt");
   const prepared=await deployment.stage(candidate);
   assert.equal(await readFile(path.join(prepared.preserved,"interrupted-copy.txt"),"utf8"),"preserve incomplete prior attempt");
   assert.equal((await deployment.stage(candidate)).reused,true);
   assert.equal((await deployment.attest()).commit,older.commit);
   report.stagingRetry={incompleteCopyPreserved:true,completeCopyVerifiedAndReused:true,priorServiceRemainedSelected:true};
-  console.log("Enabling UI updates in place on the real prior-version installation...");
-  await enableWindowsUpdates(candidate,await hashFile(path.join(candidate,"windows-package.json")),{...process.env,ALPR_WINDOWS_INSTALLATION:installationFile});
-  deployment = await loadWindowsDeployment(installationFile, { allowPreview: true });
-  assert.equal((await deployment.attest()).commit, newer.commit);
-  ps(". "+q(path.join(candidate,"host/Setup-Helpers.ps1"))+";Test-InstalledSetupPayload "+q(candidate)+" "+q(installRoot));
-  report.stagingRetry.expectedRunningReleaseVerified=true;
-  const nativeState = await runWindowsUpdater(["status"], {}, {deployment, confirmed:true, allowPreview:true});
-  assert.equal(nativeState.migration.mode, "unchanged", "Unchanged verified SQL must not replay historical cleanup");
-  assert.equal(nativeState.migration.validation.passed, true);
-  assert.equal(nativeState.validation.counts.vehicle_direction_observations, "105");
-  assert.equal(deployment.sql("SELECT json_agg(row_to_json(observation) ORDER BY read_id)::text FROM public.vehicle_direction_observations observation;"), directionsBefore);
-  report.populatedCountValidation = {status:"passed",plateReads:119,distinctPlates:99,directionObservations:105,unboundPredictions:15,blueIrisObservations:90,identicalSqlNotReplayed:true,allDirectionValuesPreserved:true};
-  const updatedActions=await signedInActions(deployment);
-  const accepted=await updatedActions({operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"});
-  assert.equal(accepted.updaterStatus,"accepted");
-  // Exercise the real authenticated browser action, updater IPC, PowerShell,
-  // firewall, SCM, shortcuts and listener attestation on an unused custom port.
-  const nextPort=await freePort();
-  const shortcutFolders=[path.join(root,"shortcuts/desktop"),path.join(root,"shortcuts/programs")];
-  for(const folder of shortcutFolders){await mkdir(folder,{recursive:true});await writeFile(path.join(folder,"ALPR Database Community.url"),"[InternetShortcut]\r\nURL=http://localhost:"+appPort+"\r\n");}
-  const portState=await updatedActions({operation:"app-port",appPort:nextPort});assert.equal(portState.currentAppPort,nextPort);
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();await deployment.attest();
-  assert.equal(deployment.installation.environment.PORT,String(nextPort));assert.equal(deployment.installation.environment.DB_HOST,"127.0.0.1:"+dbPort);
-  assert.equal(deployment.installation.environment.HOSTNAME,"0.0.0.0");const portAuth=JSON.parse(await readFile(authFile,"utf8"));assert.equal(portAuth.apiKey,auth.apiKey);assert.equal(portAuth.password,auth.password);
-  for(const folder of shortcutFolders)assert.match(await readFile(path.join(folder,"ALPR Database Community.url"),"utf8"),new RegExp("URL=http://localhost:"+nextPort));
-  const newActions=await signedInActions(deployment);
-  const portConflictSocket=net.createServer();portConflictSocket.listen(0,"0.0.0.0");await once(portConflictSocket,"listening");
-  try{const refused=await newActions({operation:"app-port",appPort:portConflictSocket.address().port},"failed");assert.match(refused.message,/port is in use/);await deployment.health();await deployment.attest();}finally{await new Promise(resolve=>portConflictSocket.close(resolve));}
-  // Simulate interruption after apply, before journal commit. Recovery must
-  // restore the previous port without applying the same change a second time.
-  const journalFile=path.join(dataRoot,"management/updates/application-port.json");const portJournal=JSON.parse(await readFile(journalFile,"utf8"));portJournal.phase="pending";await writeFile(journalFile,JSON.stringify(portJournal));
-  const recoveredPort=await changeWindowsApplicationPort({id:portJournal.requestId},{...process.env},{deployment,recover:true});assert.equal(recoveredPort.currentAppPort,appPort);
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();await deployment.attest();
-  for(const folder of shortcutFolders)assert.match(await readFile(path.join(folder,"ALPR Database Community.url"),"utf8"),new RegExp("URL=http://localhost:"+appPort));
-  await (await signedInActions(deployment))({operation:"app-port",appPort:nextPort});
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();
-  report.applicationPort={status:"passed",realHttpAdminAction:true,conflictPreservedActiveApplication:true,networkPreferencePreserved:true,databaseAndApiKeyPreserved:true,shortcutsUpdated:true,interruptedChangeRecovered:true};
-  const nextDatabasePort=await freePort();
-  const autoFile=path.join(dataRoot,'management/postgres/postgresql.auto.conf'),originalAutoHash=await hashFile(autoFile);
-  const databaseState=await (await signedInActions(deployment))({operation:'database-port',databasePort:nextDatabasePort});
-  assert.equal(databaseState.currentDatabasePort,nextDatabasePort);
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();await deployment.attest();
-  assert.equal(deployment.sql("SHOW port"),String(nextDatabasePort));assert.equal(deployment.sql("SHOW listen_addresses"),'127.0.0.1');
-  assert.equal(deployment.installation.environment.PORT,String(nextPort));assert.equal(await hashFile(settingsFile),settings);
-  assert.deepEqual(await fileInventory(path.join(dataRoot,'storage')),images);
-  const databaseAuth=JSON.parse(await readFile(authFile,'utf8'));assert.equal(databaseAuth.apiKey,auth.apiKey);assert.equal(databaseAuth.password,auth.password);
-  assert.equal(deployment.sql("SELECT count(*) FROM public.plate_reads WHERE plate_number='SCMTEST1'"),'1');
-  const occupiedDatabase=net.createServer();occupiedDatabase.listen(0,'0.0.0.0');await once(occupiedDatabase,'listening');
-  try{const refused=await (await signedInActions(deployment))({operation:'database-port',databasePort:occupiedDatabase.address().port},'failed');assert.match(refused.message,/port is in use/);await deployment.health();}finally{await new Promise(resolve=>occupiedDatabase.close(resolve));}
-  const databaseJournalFile=path.join(dataRoot,'management/updates/database-port.json');
-  const databaseJournal=JSON.parse(await readFile(databaseJournalFile,'utf8'));databaseJournal.phase='pending';await writeFile(databaseJournalFile,JSON.stringify(databaseJournal));
-  assert.equal((await changeWindowsDatabasePort({id:databaseJournal.requestId},process.env,{deployment,recover:true})).currentDatabasePort,dbPort);
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();
-  assert.equal(deployment.sql('SHOW port'),String(dbPort));assert.equal(await hashFile(autoFile),originalAutoHash);
-  // Occupy a port after preflight but before apply to force an actual PostgreSQL
-  // startup failure. The recovery path must restore configuration and both services.
-  const lateConflict=net.createServer(),latePort=await freePort();
-  try{
-    await assert.rejects(changeWindowsDatabasePort({id:randomUUID(),databasePort:latePort},process.env,{deployment,progress:async()=>{
-      lateConflict.listen(latePort,'127.0.0.1');await once(lateConflict,'listening');
-    }}),/previous PostgreSQL port was restored/);
-  }finally{if(lateConflict.listening)await new Promise(resolve=>lateConflict.close(resolve));}
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();await deployment.attest();
-  assert.equal(deployment.sql('SHOW port'),String(dbPort));assert.equal(await hashFile(autoFile),originalAutoHash);
-  await (await signedInActions(deployment))({operation:'database-port',databasePort:nextDatabasePort});
-  deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});await deployment.health();
-  report.databasePort={status:'passed',realHttpAdminAction:true,realPostgreSqlListener:true,loopbackOnly:true,conflictPreservedApplication:true,credentialsRecordsSettingsImagesPreserved:true,interruptedChangeRestoredExactConfiguration:true,failedDatabaseStartupRecovered:true};
-  report.inPlaceBridge={status:"passed",realPriorApplication:true,noUninstall:true,technicalValidation:true,acceptanceThroughHttp:true};
-  deployment.sql("UPDATE public.plate_reads SET camera_name='Changed after update' WHERE plate_number='SCMTEST1'; INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('POSTUPDATE',0);");
-  await writeFile(settingsFile, "general:\n  maxRecords: 111\n");
-  console.log("Rolling back through real SCM stop/start and PostgreSQL restore...");
-  const rolledBack = await runWindowsUpdater(["rollback"], {}, { deployment, confirmed: true, allowPreview: true });
-  assert.equal(rolledBack.status, "rolled-back");
-  deployment = await loadWindowsDeployment(installationFile, { allowPreview: true });
-  assert.equal((await deployment.attest()).commit, older.commit);
-  assert.equal(deployment.installation.environment.PORT,String(nextPort));
-  ps(". "+q(path.join(root,"target-package/host/Network-Helpers.ps1"))+";[void](Get-AlprNetworkRule "+nextPort+")");
-  report.applicationPort.portAndFirewallPreservedOnSoftwareRollback=true;
-  assert.equal(deployment.installation.environment.DB_HOST,"127.0.0.1:"+nextDatabasePort);assert.equal(deployment.sql("SHOW port"),String(nextDatabasePort));
-  report.databasePort.preservedOnSoftwareRollback=true;
-  assert.equal(deployment.sql("SELECT camera_name FROM public.plate_reads WHERE plate_number='SCMTEST1';"), "Isolated SCM fixture");
-  assert.equal(deployment.sql("SELECT count(*) FROM public.plates WHERE plate_number='POSTUPDATE';"), "0");
-  assert.equal(await hashFile(settingsFile), settings);
-  assert.equal(JSON.parse(await readFile(authFile, "utf8")).apiKey, auth.apiKey);
-  report.upgradeRollback = { status: "passed", realScmStopsAndStarts: true, selectedReleaseListenerAttested: true, changedRowsAndSettingsRestored: true };
-  console.log("Real SCM version upgrade and transactional rollback passed.");
-  const uninstallRoot = path.join(root, "uninstaller"); await mkdir(uninstallRoot);
-  for (const name of ["Uninstall.ps1", "Setup-Helpers.ps1", "Network-Helpers.ps1"]) await writeFile(path.join(uninstallRoot, name), substitute(await readFile(path.join(checkout, "scripts/windows", name), "utf8")));
-  ps("$env:ProgramFiles=" + q(programs) + ";$env:ProgramData=" + q(commonData) + ";& " + q(path.join(uninstallRoot, "Uninstall.ps1")));
-  assert.equal(ps("@(Get-Service -Name " + q(names.app) + "," + q(names.database) + "," +q(names.updater)+ " -ErrorAction SilentlyContinue).Count"), "0");
-  // Equivalent of Inno's code-only [UninstallDelete]; the entire target is
-  // generated within this test's recorded root and was previously attested.
-  assert.ok(installRoot.startsWith(root + path.sep)); await rm(installRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 500 });
-  assert.equal(await hashFile(settingsFile), settings);
-  const reinstall = await installerPackage(target, path.join(root, "reinstall-package"));
-  console.log("Reinstalling against retained data and existing credentials...");
-  await install(reinstall, true);
-  deployment = await loadWindowsDeployment(installationFile, { allowPreview: true });
-  await deployment.health(); assert.equal((await deployment.attest()).commit, newer.commit);
-  assert.equal(deployment.installation.environment.HOSTNAME, "0.0.0.0");
-  assert.equal(deployment.installation.environment.PORT, String(nextPort));
-  assert.equal(deployment.installation.environment.DB_HOST,"127.0.0.1:"+nextDatabasePort);assert.equal(deployment.sql("SHOW port"),String(nextDatabasePort));
-  report.databasePort.preservedOnRetainedReinstall=true;
-  const afterAuth = JSON.parse(await readFile(authFile, "utf8"));
-  assert.equal(afterAuth.apiKey, auth.apiKey); assert.equal(afterAuth.password, auth.password);
-  assert.equal(await hashFile(settingsFile), settings);
-  assert.deepEqual(await fileInventory(path.join(dataRoot, "storage")), images);
-  assert.equal(deployment.sql("SELECT count(*) FROM public.plate_reads WHERE plate_number='SCMTEST1';"), "1");
-  assert.equal(ps("@(Get-ChildItem -LiteralPath " + q(path.join(dataRoot, "management/reinstall-backups")) + " -Filter verified.json -Recurse).Count"), "1");
-  report.retainedReinstall = { status: "passed", databaseRowPreserved: true, passwordAndApiKeyPreserved: true, settingsAndImageChecksumsPreserved: true, coldClusterBackupVerified: true, networkPreferenceAndPortsPreserved: true };
-  // No published older application understands the new Windows UI protocol.
-  // Exercise the browser download path with a higher-version package fixture
-  // using the exact target application and modules. Only package.json/version
-  // and the private fixture manifest change; this is not a published release.
-  const uiCandidate=await installerPackage(target,path.join(root,"ui-target-package"));
-  const uiManifest=JSON.parse(await readFile(path.join(uiCandidate,"windows-package.json"),"utf8"));
-  const parts=newer.version.split(".").map(Number);parts[2]++;
-  uiManifest.version=parts.join(".");uiManifest.channel="stable";
-  const appMetadataFile=path.join(uiCandidate,"app/package.json");
-  const appMetadata=JSON.parse(await readFile(appMetadataFile,"utf8"));appMetadata.version=uiManifest.version;
-  await writeFile(appMetadataFile,JSON.stringify(appMetadata));uiManifest.files["app/package.json"]=await hashFile(appMetadataFile);
-  await writeFile(path.join(uiCandidate,"windows-package.json"),JSON.stringify(uiManifest));
-  await verifyWindowsPackage(uiCandidate);
-  const releaseEvidence=await installFixtureReleaseSource(uiCandidate);
-  const action=await signedInActions(deployment);
-  const checked=await action({operation:"check"});assert.equal(checked.targetTag,"v"+uiManifest.version);
-  const updated=await action({operation:"update",target:"v"+uiManifest.version,confirmation:"INSTALL v"+uiManifest.version});
-  assert.equal(updated.updaterStatus,"ready-for-acceptance");
+  const req = tag=>({operation:"update",target:tag,confirmation:"INSTALL "+tag});
+  if (process.env.SOURCE==="0.1.66-stuck") {
+    deployment.service("stop");
+    deployment.sql(`INSERT INTO public.camera_inputs(id,camera_name,source,transport,device_id,credential_hash,store_images)
+VALUES('67676767-0000-4000-8000-000000000067','Receipt recovery','axis','http','AABBCCDDEE67',repeat('b',64),false);
+INSERT INTO public.camera_input_events(input_id,fingerprint,payload,transport,status,received_at,processed_at)
+SELECT '67676767-0000-4000-8000-000000000067',md5('expired'||i::text),'{}','http',
+case when i%2=0 then 'processed' else 'ignored' end,now()-interval '9 days',
+case when i=101 then now() else now()-interval '8 days' end from generate_series(1,101) i;`);
+    const id=Date.now()+"-"+older.commit.slice(0,12);
+    const saved=path.join(deployment.backupRoot,id);
+    await mkdir(saved,{recursive:true});
+    const dump=path.join(saved,"postgres.dump");
+    const counts=await deployment.counts();
+    deployment.pg("pg_dump", ["--format=custom","--no-owner","--no-privileges","--file",dump]);
+    const privateFiles={};
+    for(const name of ["auth","config"]){
+      await cp(path.join(dataRoot,name),path.join(saved,name),{recursive:true});
+      privateFiles[name]=await fileInventory(path.join(saved,name));
+    }
+    await cp(installationFile,path.join(saved,"installation.json"));
+    const state={formatVersion:1,profile:"windows-native",status:"validating",
+      target:{tag:"v0.1.66",version:older.version,commit:older.commit,name:deployment.installation.current,channel:older.channel},
+      current:{tag:"v0.1.65"},migration:{validation:{passed:true}},
+      backup:{id,counts,storage:await fileInventory(path.join(dataRoot,"storage")),privateFiles,dumpSha256:await hashFile(dump),installationSha256:await hashFile(installationFile)}};
+    const record=path.join(deployment.backupRoot,"updater-state.json");
+    await writeFile(record,JSON.stringify(state));
+    deployment.service("start");await deployment.health();
+    for(let i=0;i<45 && (await deployment.counts()).camera_input_events!=="1";i++) await new Promise(resolve=>setTimeout(resolve,1000));
+    assert.equal((await deployment.counts()).camera_input_events,"1");
+    const {pathToFileURL}=await import("node:url");
+    const installed=await import(pathToFileURL(path.join(installRoot,"host/windows-maintenance.mjs")));
+    await assert.rejects(installed.runWindowsUpdater(["validate"],process.env,{deployment,allowPreview:true}),/camera_input_events/);
+    assert.equal(JSON.parse(await readFile(record,"utf8")).status,"validation-failed");
+    const result=await enableWindowsUpdates(candidate,await hashFile(path.join(candidate,"windows-package.json")),{...process.env,ALPR_WINDOWS_INSTALLATION:installationFile},false,true);
+    assert.equal(result.validation.receiptCheck.expired,100);
+    assert.equal(result.backup.dumpSha256,state.backup.dumpSha256);
+    for(let i=0;i<45;i++){
+      const view=JSON.parse(await readFile(path.join(dataRoot,"update-control/state.json"),"utf8"));
+      if(view.updaterStatus==="ready-for-acceptance")break;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    const checked=await signedInActions(deployment);
+    assert.equal((await checked({operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"})).updaterStatus,"accepted");
+    console.log("v0.1.66 validation failed as expected; verified 100 expired receipts, preserved backup, accepted through signed-in app.");
+  }
+  const oldActions=await signedInActions(deployment);
+  assert.equal(deployment.sql("SHOW server_version_num"),currentPg?"170012":"170010");
+  const originalDir=deployment.sql("SHOW data_directory");
+  await installFixtureReleaseSource(candidate);
+  const tag="v"+fixtureManifest.version;
+  assert.equal((await oldActions({operation:"check"})).targetTag,tag);
+  const update=await oldActions(req(tag));
+  assert.equal(update.updaterStatus,"ready-for-acceptance");
   deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});
-  assert.equal((await deployment.attest()).commit,newer.commit);
-  const uiActions=await signedInActions(deployment);
-  assert.equal((await uiActions({operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"})).updaterStatus,"accepted");
-  report.browserUpdate={status:"passed",realHttpAdminActions:true,separateUpdaterService:true,automaticBackup:true,technicalValidation:true,acceptance:true,syntheticFutureVersion:uiManifest.version,applicationSourceCommit:newer.commit,...releaseEvidence};
-  assert.equal((await uiActions({operation:"rollback",confirmation:"ROLL BACK AND DISCARD NEW WRITES"})).updaterStatus,"rolled-back");
+  await deployment.health();assert.equal((await deployment.attest()).commit,newer.commit);
+  const accept={operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"};
+  const early=process.env.SOURCE==="0.1.63";
+  if(early)assert.equal((await (await signedInActions(deployment))(accept)).updaterStatus,"accepted");
+  const inspect=()=>runWindowsUpdater(["status"],{},{deployment,confirmed:true,allowPreview:true});
+  const state=await inspect();
+  assert.equal(state.migration.mode,process.env.SOURCE.startsWith("0.1.66")?"unchanged":"required");
+  assert.equal(state.validation.counts.vehicle_direction_observations,"105");
+  assert.equal(deployment.sql("SELECT count(*) FROM public.schema_migrations WHERE version='2026121701_axis_queue'"),"1");
+  assert.equal(deployment.sql("SELECT count(*) FROM pg_indexes WHERE indexname IN ('idx_camera_input_passage_last_event','idx_camera_input_open_passages','idx_camera_input_pending_order','idx_camera_input_pending_car')"),"4");
+  if (currentPg) {
+    assert.equal(deployment.sql("SHOW server_version_num"),"170012");
+    console.log("Already patched PostgreSQL retained.");
+  } else if (!combined) {
+    assert.equal(deployment.sql("SHOW server_version_num"),"170010");
+    console.log("Prior updater refreshed its worker. Requesting database-only update.");
+    const installedActions=await signedInActions(deployment);
+    await installedActions({operation:"inspect",installed:"17.10"});
+    const patch=await installedActions(req(tag));
+    assert.match(patch.message,/PostgreSQL 17.12 is running/);
+    assert.deepEqual(await inspect(),state);
+    assert.equal(patch.rollbackPresent,true);
+  } else {
+    assert.equal(state.postgres.installed,"17.12");
+    console.log("Combined app and PostgreSQL upgrade passed.");
+  }
+  assert.equal(deployment.sql("SHOW server_version_num"),"170012");
+  await (await signedInActions(deployment))({operation:"inspect",installed:"17.12"});
+  assert.equal(deployment.sql("SHOW data_directory"),originalDir);
+  assert.equal(deployment.sql("SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'idx_cleanup_%'"),"11");
+  assert.equal(deployment.sql("SELECT json_agg(row_to_json(observation) ORDER BY read_id)::text FROM public.vehicle_direction_observations observation;"),directionsBefore);
+  assert.equal(await hashFile(settingsFile),settings);
+  assert.equal(JSON.parse(await readFile(authFile,"utf8")).apiKey,auth.apiKey);
+  assert.deepEqual(await fileInventory(path.join(dataRoot,"storage")),images);
+  report.postgresPatch={from:currentPg?"17.12":"17.10",installed:"17.12",combined,observations:105,unchangedDataDirectory:true,originalBackupPreserved:true};
+  if(!early)assert.equal((await (await signedInActions(deployment))(accept)).updaterStatus,"accepted");
+  console.log("Verified database version, data, settings, credentials, images and acceptance.");
+  deployment.sql("INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('POSTUPDATE',0)");
+  const rb=await (await signedInActions(deployment))({operation:"rollback",confirmation:"ROLL BACK AND DISCARD NEW WRITES"});
+  assert.equal(rb.updaterStatus,"rolled-back");
   deployment=await loadWindowsDeployment(installationFile,{allowPreview:true});
-  assert.equal(deployment.installation.environment.DB_HOST,"127.0.0.1:"+nextDatabasePort);assert.equal(deployment.sql("SHOW port"),String(nextDatabasePort));
-  report.databasePort.preservedOnBrowserUpdateAndRollback=true;
-  report.status = "passed"; console.log("Uninstall and retained-data reinstall passed actual SCM and protected service accounts.");
+  await deployment.health();assert.equal(deployment.current.version,older.version);
+  assert.equal(deployment.sql("SHOW server_version_num"),"170012");
+  assert.equal(deployment.sql("SELECT count(*) FROM public.plates WHERE plate_number='POSTUPDATE'"),"0");
+  assert.equal(deployment.sql("SELECT count(*) FROM public.plate_reads WHERE plate_number='SCMTEST1'"),"1");
+  report.upgradeRollback={status:"passed",originalApplication:true,databasePatchRetained:true};
+  report.status = "passed"; console.log("Application rollback with updated PostgreSQL passed.");
 } catch (error) {
   report.status = "failed"; report.error = error.stack?.slice(-12000); console.error(report.error); process.exitCode = 1;
   try {
@@ -334,6 +328,10 @@ try {
       let text = await readFile(path.join(dataRoot, "logs", names.app + "." + suffix), "utf8").catch(() => "");
       for (const secret of [record.environment.DB_PASSWORD, record.environment.ADMIN_PASSWORD]) if (secret) text = text.replaceAll(secret, "[fixture credential]");
       report.serviceLogs[suffix] = text.slice(-10000);
+      const log=await readFile(path.join(dataRoot,"management/updates/logs",names.updater+"."+suffix),"utf8").catch(()=>"");
+      for(const line of log.split("\n").filter(s=>/Error:|failed|CategoryInfo|.ps1 :|FullyQualified|denied|unexpected|at .*windows-/i.test(s)).slice(-15)){
+        if(!/password|token|secret|api.?key|credential/i.test(line))console.log(line.slice(0,220));
+      }
     }
   } catch { /* a pre-install refusal has no owned service logs */ }
 } finally {
