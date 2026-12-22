@@ -174,7 +174,7 @@ jobs:
 
         if ! getent passwd 1000 >/dev/null; then sudo useradd --no-create-home -u 1000 alprtest; fi
         sudo chown -R 1000:1000 "$sandbox"
-        sudo setpriv --reuid 1000 --regid 1000 --groups "1000,$(stat -c '%g' /var/run/docker.sock)" env -i HOME="$sandbox" PATH="$sandbox/runtime:/usr/local/bin:/usr/bin:/bin" RUNNER_TEMP="$sandbox" CANDIDATE="$CANDIDATE" PREVIOUS="$PREVIOUS" bash -euo pipefail <<'ALPR_TEST'
+        cat > "$RUNNER_TEMP/alpr-test-script" <<'ALPR_TEST'
         cd "$RUNNER_TEMP/checkout"
         id
         export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community067
@@ -354,4 +354,8 @@ jobs:
         test "$(query "select count(*) from public.plate_reads where plate_number='AXIS66'")" = 1
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = test-content
         echo 'Recovered .66, accepted, discovered .67, installed and accepted .67 via signed-in Docker app. Original image and Axis read retained.'
+        touch "$RUNNER_TEMP/verified-upgrade"
         ALPR_TEST
+        sudo install -o 1000 -g 1000 -m 700 "$RUNNER_TEMP/alpr-test-script" "$sandbox/test.sh"
+        sudo setpriv --reuid 1000 --regid 1000 --groups "1000,$(stat -c '%g' /var/run/docker.sock)" env -i HOME="$sandbox" PATH="$sandbox/runtime:/usr/local/bin:/usr/bin:/bin" RUNNER_TEMP="$sandbox" CANDIDATE="$CANDIDATE" PREVIOUS="$PREVIOUS" bash -euo pipefail "$sandbox/test.sh"
+        sudo test -f "$sandbox/verified-upgrade"
