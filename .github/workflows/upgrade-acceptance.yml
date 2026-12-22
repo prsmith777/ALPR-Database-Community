@@ -165,12 +165,22 @@ jobs:
     - name: Upgrade from 0.1.65 through 0.1.67 and exercise the same named volumes
       run: |
         set -euo pipefail
+        # The app creates owner-only runtime directories. Run this whole fixture
+        # as the installation owner (container uid 1000), not the hosted runner.
+        sandbox=$(mktemp -d /tmp/alpr-compose-qa.XXXXXXXX)
+        git clone --no-hardlinks --quiet "$GITHUB_WORKSPACE" "$sandbox/checkout"
+        mkdir "$sandbox/runtime"
+        cp "$(command -v node)" "$sandbox/runtime/node"
+
+        cd "$sandbox/checkout"
+        sudo setpriv --reuid 1000 --regid 1000 --groups "1000,$(stat -c '%g' /var/run/docker.sock)" env -i HOME="$sandbox" PATH="$sandbox/runtime:/usr/local/bin:/usr/bin:/bin" RUNNER_TEMP="$sandbox" CANDIDATE="$CANDIDATE" PREVIOUS="$PREVIOUS" bash -euo pipefail <<'ALPR_TEST'
+        id
         export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community067
         echo "::add-mask::$DB_PASSWORD"
         echo "::add-mask::$ADMIN_PASSWORD"
         export ALPR_UPDATE_HOST_GID=$(id -g)
         mkdir -p update-control auth config storage
-        sudo chown 1000:1000 auth config storage
+
         chmod 0770 update-control
         trap 'docker compose down --volumes' EXIT
         query() { docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
@@ -191,9 +201,9 @@ jobs:
         git checkout --detach "$ALPR_RELEASE_SHA"
         docker compose up -d --wait db
         docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
-        sudo mkdir -p storage/images
-        echo test-content | sudo tee storage/images/upgrade.jpg
-        sudo chown -R 1000:1000 storage
+        mkdir -p storage/images
+        echo test-content | tee storage/images/upgrade.jpg
+
         query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP);"
         docker compose stop app
         docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
@@ -218,9 +228,7 @@ jobs:
         case when i%2=0 then 'processed' else 'ignored' end,now()-interval '9 days',
         case when i=101 then now() else now()-interval '8 days' end from generate_series(1,101) i;
         SQL
-        # On hosted runners, the job owner may differ from the app container uid.
-        if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
-        sudo setfacl -R -m u:$(id -u):rX auth config storage
+
         printf 'APP_PORT=%s\nALPR_APP_IMAGE=%s\nALPR_RELEASE_SHA=%s\n' "$APP_PORT" "$ALPR_APP_IMAGE" "$ALPR_RELEASE_SHA" > .env
         # Invoke the stopped-source backup stage from the prior release unchanged.
         cp scripts/community-updater.mjs scripts/fixture-backup.mjs
@@ -272,7 +280,7 @@ jobs:
         SH
         chmod +x "$RUNNER_TEMP/fixture/git"
         export PATH="$RUNNER_TEMP/fixture:$PATH"
-        sudo setfacl -R -m u:$(id -u):rX auth config storage
+
         if node scripts/community-updater.mjs validate > "$RUNNER_TEMP/old-check.log" 2>&1; then exit 1; fi
         grep -F 'post-update row counts decreased: camera_input_events' "$RUNNER_TEMP/old-check.log"
         test "$(jq -r '.status' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = validation-failed
@@ -344,3 +352,4 @@ jobs:
         test "$(query "select count(*) from public.plate_reads where plate_number='AXIS66'")" = 1
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = test-content
         echo 'Recovered .66, accepted, discovered .67, installed and accepted .67 via signed-in Docker app. Original image and Axis read retained.'
+        ALPR_TEST
