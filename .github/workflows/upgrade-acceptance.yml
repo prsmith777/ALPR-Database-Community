@@ -174,8 +174,8 @@ jobs:
 
         if ! getent passwd 1000 >/dev/null; then sudo useradd --no-create-home -u 1000 alprtest; fi
         sudo chown -R 1000:1000 "$sandbox"
-        cd "$sandbox/checkout"
         sudo setpriv --reuid 1000 --regid 1000 --groups "1000,$(stat -c '%g' /var/run/docker.sock)" env -i HOME="$sandbox" PATH="$sandbox/runtime:/usr/local/bin:/usr/bin:/bin" RUNNER_TEMP="$sandbox" CANDIDATE="$CANDIDATE" PREVIOUS="$PREVIOUS" bash -euo pipefail <<'ALPR_TEST'
+        cd "$RUNNER_TEMP/checkout"
         id
         export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community067
         echo "::add-mask::$DB_PASSWORD"
