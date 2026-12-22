@@ -159,7 +159,10 @@ jobs:
         ref: ${{ env.CANDIDATE }}
         fetch-depth: 0
         persist-credentials: false
-    - name: Upgrade from 0.1.63 through 0.1.66 and exercise the same named volumes
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Upgrade from 0.1.63 through 0.1.67 and exercise the same named volumes
       run: |
         set -euo pipefail
         export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community067
@@ -204,7 +207,35 @@ jobs:
         FROM (VALUES (1,'new','BEFORE66'),(2,'update','AXIS66'),(3,'lost','AXIS66')) AS events(i,s,p) ORDER BY i;
         SQL
         test "$(query "SELECT count(*) FROM public.camera_input_events WHERE status='pending'")" = 3
-        start_release "$CANDIDATE" 0.1.66 170012
+        export ALPR_UPDATER_BACKUP_DIR="$RUNNER_TEMP/backup" RELEASE66="95aab2c0195ef54ba039ced8cd2b89adf062ba0a"
+        docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        INSERT INTO public.camera_inputs(id,camera_name,source,transport,device_id,credential_hash,store_images)
+        VALUES('67676767-0000-4000-8000-000000000067','Receipt recovery','axis','http','AABBCCDDEE67',repeat('b',64),false);
+        INSERT INTO public.camera_input_events(input_id,fingerprint,payload,transport,status,received_at,processed_at)
+        SELECT '67676767-0000-4000-8000-000000000067',md5('expired'||i::text),'{}','http',
+        case when i%2=0 then 'processed' else 'ignored' end,now()-interval '9 days',
+        case when i=101 then now() else now()-interval '8 days' end from generate_series(1,101) i;
+        SQL
+        # On hosted runners, the job owner may differ from the app container uid.
+        if ! command -v setfacl >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y acl; fi
+        sudo setfacl -R -m u:$(id -u):rX auth config storage
+        printf 'APP_PORT=%s\nALPR_APP_IMAGE=%s\nALPR_RELEASE_SHA=%s\n' "$APP_PORT" "$ALPR_APP_IMAGE" "$ALPR_RELEASE_SHA" > .env
+        # Invoke the stopped-source backup stage from the prior release unchanged.
+        cp scripts/community-updater.mjs scripts/fixture-backup.mjs
+        echo 'export {makeBackup};' >> scripts/fixture-backup.mjs
+        node --input-type=module <<'NODE'
+        import {makeBackup,communityUpdaterInternals as i} from './scripts/fixture-backup.mjs';
+        const current={...i.exactCurrentRelease(undefined,process.cwd()),image:process.env.ALPR_APP_IMAGE};
+        const target={tag:'v0.1.66',version:'0.1.66',image:'alpr-ci:'+process.env.RELEASE66,commit:process.env.RELEASE66};
+        const {state,backupRoot}=await makeBackup(process.env,{root:process.cwd(),current},target);
+        if(+state.backup.counts.camera_input_events!==104)throw Error('Missing seeded receipts');
+        state.status='validating';
+        await i.writePrivateJson(i.statePathFor(backupRoot),state);
+        NODE
+        rm scripts/fixture-backup.mjs
+        start_release "$RELEASE66" 0.1.66 170012
+        printf 'APP_PORT=%s\nALPR_APP_IMAGE=%s\nALPR_RELEASE_SHA=%s\n' "$APP_PORT" "$ALPR_APP_IMAGE" "$ALPR_RELEASE_SHA" > .env
+        unset ALPR_APP_IMAGE ALPR_RELEASE_SHA
         for attempt in $(seq 1 45); do
           if [ "$(query "SELECT count(*) FROM public.camera_input_events WHERE status='processed' AND read_id IS NOT NULL")" = 3 ]; then break; fi
           sleep 1
@@ -218,3 +249,82 @@ jobs:
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'
         test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
         echo 'All application versions healthy. Processed three pre-upgrade events into one corrected read. Same database and storage volumes preserved rows and image contents.'
+        for attempt in $(seq 1 45); do
+          if [ "$(query 'select count(*) from public.camera_input_events')" = 4 ]; then break; fi
+          sleep 1
+        done
+        test "$(query 'select count(*) from public.camera_input_events')" = 4
+        # The release fixture routes only Git fetch to a disposable bare repository.
+        export SYSTEM_GIT="$(command -v git)" FIXTURE_REPO="$RUNNER_TEMP/remote.git"
+        git init --bare "$FIXTURE_REPO"
+        git push "$FIXTURE_REPO" "$CANDIDATE:refs/heads/main" "$CANDIDATE:refs/tags/v0.1.67" refs/tags/v0.1.66 refs/tags/v0.1.65
+        git remote set-url origin https://github.com/prsmith777/ALPR-Database-Community.git
+        mkdir "$RUNNER_TEMP/fixture"
+        cat > "$RUNNER_TEMP/fixture/git" <<'SH'
+        #!/bin/bash
+        if [ "$1" = -C ]; then cd "$2"; shift 2; fi
+        if [ "$1" = fetch ]; then
+          exec "$SYSTEM_GIT" fetch --tags "$FIXTURE_REPO" "+refs/heads/main:refs/remotes/origin/main"
+        fi
+        exec "$SYSTEM_GIT" "$@"
+        SH
+        chmod +x "$RUNNER_TEMP/fixture/git"
+        export PATH="$RUNNER_TEMP/fixture:$PATH"
+        sudo setfacl -R -m u:$(id -u):rX auth config storage
+        if node scripts/community-updater.mjs validate > "$RUNNER_TEMP/old-check.log" 2>&1; then exit 1; fi
+        grep -F 'post-update row counts decreased: camera_input_events' "$RUNNER_TEMP/old-check.log"
+        test "$(jq -r '.status' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = validation-failed
+        before=$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")
+        git show "$CANDIDATE:community-maintenance.sh" > "$RUNNER_TEMP/repair.sh"
+        echo 'VALIDATE v0.1.66' | bash "$RUNNER_TEMP/repair.sh" --recover-axis
+        jq -e '.validation.receiptCheck.expired==100 and .status=="ready-for-acceptance"' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json"
+        test "$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = "$before"
+        test "$(git rev-parse HEAD)" = "$RELEASE66"
+        node scripts/community-update-agent.mjs run &
+        agent=$!
+        trap 'kill "$agent" || true; docker compose down --volumes' EXIT
+        sleep 3
+        node --input-type=module <<'NODE'
+        import assert from 'node:assert/strict';
+        import {execFileSync} from 'node:child_process';
+        import {readFile} from 'node:fs/promises';
+        async function signedInActions(deployment) {
+          const base="http://127.0.0.1:"+process.env.APP_PORT;
+          const actions=JSON.parse(execFileSync("docker",["compose","exec","-T","app","cat","/app/.next/server/server-reference-manifest.json"],{encoding:"utf8"}));
+          const actionId=name=>Object.entries(actions.node).find(([,value])=>value.exportedName === name)?.[0];
+          const login=new FormData();login.set("$ACTION_ID_"+actionId("loginAction"),"");login.set("username","");login.set("password",process.env.ADMIN_PASSWORD);
+          const response=await fetch(base+"/login",{method:"POST",headers:{origin:base},body:login});
+          const cookie=response.headers.getSetCookie().find(value=>value.startsWith("session="))?.split(";")[0];
+          assert.ok(cookie,"Isolated installation must accept its existing administrator password");
+          return async(input,expectedPhase="succeeded")=>{
+            console.log("Docker Settings operation: "+input.operation);
+            const isPort=["app-port","database-port"].includes(input.operation);
+            const portAction=input.operation === "database-port" ? "requestDockerDatabasePort" : "requestDockerApplicationPort";
+            const result=await fetch(base+(isPort?"/settings/general":"/settings/software-updates"),{method:"POST",headers:{origin:base,cookie,"next-action":actionId(isPort?portAction:"requestSoftwareUpdate"),"content-type":"text/plain;charset=UTF-8",accept:"text/x-component"},body:JSON.stringify([isPort?(input.operation === "database-port"?input.databasePort:input.appPort):input])});
+            const text=await result.text();assert.equal(result.status,200);
+            const value=text.split("\n").filter(line=>/^\d+:\{/.test(line)).map(line=>{try{return JSON.parse(line.slice(line.indexOf(":")+1));}catch{return null;}}).find(value=>typeof value?.success === "boolean");
+            assert.ok(value,"Real HTTP server action must return its result");assert.equal(value.success,true,value.error);
+            let lastMessage;
+            for(let attempt=0;attempt<2200;attempt++){
+              const state=JSON.parse(await readFile("update-control/state.json","utf8"));
+              if(state.requestId === value.request.requestId && state.message !== lastMessage){console.log(state.message);lastMessage=state.message;}
+              if(state.requestId === value.request.requestId && ["succeeded","failed"].includes(state.phase)){assert.equal(state.phase,expectedPhase,state.message);return state;}
+              await new Promise(resolve=>setTimeout(resolve,500));
+            }
+            throw new Error("Docker UI operation did not finish within its acceptance deadline");
+          };
+        }
+        
+        const submit=await signedInActions();
+        const accept={operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"};
+        assert.equal((await submit(accept)).updaterStatus,"accepted");
+        assert.equal((await submit({operation:"check"})).targetTag,"v0.1.67");
+        assert.equal((await submit({operation:"update",target:"v0.1.67",confirmation:"INSTALL v0.1.67"})).updaterStatus,"ready-for-acceptance");
+        assert.equal((await (await signedInActions())(accept)).updaterStatus,"accepted");
+        NODE
+        test "$(git rev-parse HEAD)" = "$CANDIDATE"
+        test "$(docker compose exec -T app node -p "require('./package.json').version")" = 0.1.67
+        test "$(query 'select count(*) from public.camera_input_events')" = 4
+        test "$(query "select count(*) from public.plate_reads where plate_number='AXIS66'")" = 1
+        test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = test-content
+        echo 'Recovered .66, accepted, discovered .67, installed and accepted .67 via signed-in Docker app. Original image and Axis read retained.'
