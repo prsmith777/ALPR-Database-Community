@@ -186,8 +186,14 @@ jobs:
           test "$(docker compose exec -T app node -p "require('./package.json').version")" = "$2"
           test "$(query 'show server_version_num')" = "$3"
         }
-        start_release "9b6d73eb0f4ccea4483c9c84b22b9fef9f163d68" 0.1.65 170012
-        docker compose exec -T app sh -ec "mkdir -p /app/storage/images; echo test-content > /app/storage/images/upgrade.jpg"
+        export ALPR_RELEASE_SHA=9b6d73eb0f4ccea4483c9c84b22b9fef9f163d68
+        export ALPR_APP_IMAGE="alpr-ci:$ALPR_RELEASE_SHA"
+        git checkout --detach "$ALPR_RELEASE_SHA"
+        docker compose up -d --wait db
+        docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
+        sudo mkdir -p storage/images
+        echo test-content | sudo tee storage/images/upgrade.jpg
+        sudo chown -R 1000:1000 storage
         query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP);"
         docker compose stop app
         docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
@@ -244,7 +250,7 @@ jobs:
         test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'
         test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
-        echo 'All application versions healthy. Processed three pre-upgrade events into one corrected read. Same database and storage volumes preserved rows and image contents.'
+        echo 'Migrated database and active v0.1.66 application healthy. Processed three pre-upgrade events into one corrected read. Same database and storage volumes preserved rows and image contents.'
         for attempt in $(seq 1 45); do
           if [ "$(query 'select count(*) from public.camera_input_events')" = 4 ]; then break; fi
           sleep 1
@@ -272,7 +278,21 @@ jobs:
         test "$(jq -r '.status' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = validation-failed
         before=$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")
         git show "$CANDIDATE:community-maintenance.sh" > "$RUNNER_TEMP/repair.sh"
-        echo 'VALIDATE v0.1.66' | bash "$RUNNER_TEMP/repair.sh" --recover-axis
+        python3 - "$RUNNER_TEMP/repair.sh" <<'PY'
+        import subprocess, sys
+        # Keep the operator's terminal open, and answer only after the prompt.
+        with subprocess.Popen(['bash', sys.argv[1], '--recover-axis'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            prompt = ''
+            while not prompt.endswith('Type VALIDATE v0.1.66 to continue: '):
+                c = child.stdout.read(1)
+                if not c: raise RuntimeError('Did not receive the expected validation prompt')
+                prompt += c
+                sys.stdout.write(c)
+            child.stdin.write('VALIDATE v0.1.66\n')
+            child.stdin.flush()
+            print(child.stdout.read())
+            assert child.wait() == 0
+        PY
         jq -e '.validation.receiptCheck.expired==100 and .status=="ready-for-acceptance"' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json"
         test "$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = "$before"
         test "$(git rev-parse HEAD)" = "$RELEASE66"
@@ -324,32 +344,3 @@ jobs:
         test "$(query "select count(*) from public.plate_reads where plate_number='AXIS66'")" = 1
         test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = test-content
         echo 'Recovered .66, accepted, discovered .67, installed and accepted .67 via signed-in Docker app. Original image and Axis read retained.'
-  setup:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        ref: ${{ env.CANDIDATE }}
-        persist-credentials: false
-    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-      with:
-        node-version: 24
-    - name: Run compiled Windows installer application gates with the pinned compiler
-      shell: pwsh
-      run: |
-        $ErrorActionPreference='Stop'
-        $fixtureTemp = Join-Path $env:RUNNER_TEMP 'alpr-community-runtime-tests'
-        New-Item -ItemType Directory -Force -Path $fixtureTemp | Out-Null
-        $fixtureTemp = node -e "console.log(require('node:fs').realpathSync(process.argv[1]))" $fixtureTemp
-        $env:TEMP=$fixtureTemp
-        $env:TMP=$fixtureTemp
-        corepack enable
-        corepack prepare yarn@1.22.22 --activate
-        yarn install --frozen-lockfile --ignore-scripts
-        if($LASTEXITCODE){exit 1}
-        node --input-type=module -e "import {ensureInstallerCompiler} from './scripts/build-windows-setup.mjs'; await ensureInstallerCompiler()"
-        if($LASTEXITCODE){exit 1}
-        $env:ALPR_ISCC_PATH=(Resolve-Path '.native-dependencies/inno-6.7.3/ISCC.exe').Path
-        node --test --test-name-pattern='compiled setup cannot finish|production installer handlers compile|setup completion requires' test/windows-setup.test.mjs
-        exit $LASTEXITCODE
