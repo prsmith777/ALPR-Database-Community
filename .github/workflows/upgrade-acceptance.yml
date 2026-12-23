@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  CANDIDATE: f0856d24031aa0d8a23dc9ffc28c9092e25b62b3
+  CANDIDATE: c8b7a70a0b2277c06e887755f2d2c201c4c9bb80
   PREVIOUS: adf03a9da0575eb154d41f70809dbf0ad5abcb7c
   NEXT_TELEMETRY_DISABLED: 1
 jobs:
@@ -153,3 +153,260 @@ jobs:
           if ($report.status -ne 'passed') { exit 1 }
         } else { throw 'Missing SCM report' }
         exit $exitCode
+  full-compose:
+    if: "contains(github.event.head_commit.message, '[full-compose]') || contains(github.event.head_commit.message, '[all]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {source: '0.1.66', scenario: sessions}
+          - {source: '0.1.66', scenario: combined}
+          - {source: '0.1.67', scenario: combined}
+    env:
+      SOURCE: ${{ matrix.source }}
+      SCENARIO: ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.CANDIDATE }}
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: 24
+    - name: Upgrade from 0.1.65 through 0.1.68 and exercise the same named volumes
+      run: |
+        set -euo pipefail
+        # The app creates owner-only runtime directories. Run this whole fixture
+        # as the installation owner (container uid 1000), not the hosted runner.
+        sandbox=$(mktemp -d /tmp/alpr-compose-qa.XXXXXXXX)
+        git clone --no-hardlinks --quiet "$GITHUB_WORKSPACE" "$sandbox/checkout"
+        mkdir "$sandbox/runtime"
+        cp "$(command -v node)" "$sandbox/runtime/node"
+
+        if ! getent passwd 1000 >/dev/null; then sudo useradd --no-create-home -u 1000 alprtest; fi
+        sudo chown -R 1000:1000 "$sandbox"
+        cat > "$RUNNER_TEMP/alpr-test-script" <<'ALPR_TEST'
+        cd "$RUNNER_TEMP/checkout"
+        id
+        export DB_PASSWORD=$(openssl rand -hex 24) ADMIN_PASSWORD=$(openssl rand -hex 24) DB_PORT=55848 APP_PORT=31816 COMPOSE_PROJECT_NAME=community068
+        echo "::add-mask::$DB_PASSWORD"
+        echo "::add-mask::$ADMIN_PASSWORD"
+        export ALPR_UPDATE_HOST_GID=$(id -g)
+        mkdir -p update-control auth config storage
+
+        chmod 0770 update-control
+        trap 'docker compose down --volumes' EXIT
+        query() { docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc "$1"; }
+        start_release() {
+          export ALPR_APP_IMAGE="alpr-ci:$1" ALPR_RELEASE_SHA="$1"
+          git checkout --detach "$1"
+          docker build --tag "$ALPR_APP_IMAGE" .
+          node scripts/verify-runtime-image.mjs "$ALPR_APP_IMAGE"
+          docker compose up -d --wait db
+          docker compose run --rm --no-deps migrate > "$RUNNER_TEMP/apply.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apply.log"; exit 1; }
+          docker compose up -d --no-deps app
+          curl -fsS --retry 30 --retry-connrefused --retry-all-errors --retry-delay 2 "http://127.0.0.1:$APP_PORT/api/health-check" | jq -e '.status=="ok"'
+          test "$(docker compose exec -T app node -p "require('./package.json').version")" = "$2"
+          test "$(query 'show server_version_num')" = "$3"
+        }
+        start_release 9b6d73eb0f4ccea4483c9c84b22b9fef9f163d68 0.1.65 170012
+        docker compose exec -T app sh -ec "mkdir -p /app/storage/images; echo test-content > /app/storage/images/upgrade.jpg"
+        password_hash=$(docker compose exec -T app node -p "require('bcrypt').hashSync(process.env.ADMIN_PASSWORD,10)")
+        echo "::add-mask::$password_hash"
+        query "INSERT INTO public.users(username,display_name,password_hash) VALUES ('testadmin','QA','$password_hash'); INSERT INTO public.user_roles(user_id,role_id,granted_by_user_id) SELECT u.id,r.id,u.id FROM public.users u CROSS JOIN public.roles r WHERE u.username='testadmin' AND r.name='administrator';"
+        query "INSERT INTO public.user_sessions(user_id,token_hash,created_at,expires_at) SELECT id,repeat(n::text,64),now()-interval '2 days',now()-interval '1 day' FROM public.users CROSS JOIN generate_series(1,3) n WHERE username='testadmin';"
+        if [ "$SCENARIO" = combined ]; then
+          subject=$(printf 'named-user:testadmin' | sha256sum | cut -d' ' -f1)
+          query "INSERT INTO public.login_attempt_limits(subject_hash,failed_attempts) VALUES ('$subject',1);"
+        fi
+        query "INSERT INTO public.plates(plate_number,occurrence_count) VALUES ('UPGRADE64',1); INSERT INTO public.plate_reads(plate_number,camera_name,image_path,timestamp) VALUES ('UPGRADE64','Upgrade test','images/upgrade.jpg',CURRENT_TIMESTAMP);"
+        docker compose stop app
+        docker compose exec -T db pg_dump -U postgres -Fc -d postgres > "$RUNNER_TEMP/prior.dump"
+        docker compose exec -T db pg_restore -l < "$RUNNER_TEMP/prior.dump" > /dev/null
+        docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        INSERT INTO public.camera_inputs(id,camera_name,source,transport,device_id,credential_hash,store_images)
+        VALUES ('66666666-0000-4000-8000-000000000066','Axis Upgrade','axis','http','AABBCCDDEE66',repeat('a',64),false);
+        INSERT INTO public.camera_input_events(input_id,fingerprint,payload,transport)
+        SELECT '66666666-0000-4000-8000-000000000066',md5(i::text),jsonb_build_object(
+          'camera','Axis Upgrade','carId','car66','state',s,'plate',p,'confidence',95,
+          'timestamp',now()+i*interval '1 millisecond','capturedMs',floor(extract(epoch FROM now())*1000)+i,
+          'direction',null,'metadata','{"vehicle":{}}'::jsonb),'http'
+        FROM (VALUES (1,'new','BEFORE66'),(2,'update','AXIS66'),(3,'lost','AXIS66')) AS events(i,s,p) ORDER BY i;
+        SQL
+        test "$(query "SELECT count(*) FROM public.camera_input_events WHERE status='pending'")" = 3
+        export ALPR_UPDATER_BACKUP_DIR="$RUNNER_TEMP/backup" RELEASE66="$(git rev-parse "v$SOURCE^{commit}")"
+        docker compose exec -T db psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        INSERT INTO public.camera_inputs(id,camera_name,source,transport,device_id,credential_hash,store_images)
+        VALUES('67676767-0000-4000-8000-000000000067','Receipt recovery','axis','http','AABBCCDDEE67',repeat('b',64),false);
+        INSERT INTO public.camera_input_events(input_id,fingerprint,payload,transport,status,received_at,processed_at)
+        SELECT '67676767-0000-4000-8000-000000000067',md5('expired'||i::text),'{}','http',
+        case when i%2=0 then 'processed' else 'ignored' end,now()-interval '9 days',
+        case when i=101 then now() else now()-interval '8 days' end from generate_series(1,101) i;
+        SQL
+
+        remaining=4
+        if [ "$SCENARIO" = sessions ]; then
+          query "UPDATE public.camera_input_events SET processed_at=now() WHERE status <> 'pending';"
+          remaining=104
+        fi
+        printf 'APP_PORT=%s\nALPR_APP_IMAGE=%s\nALPR_RELEASE_SHA=%s\n' "$APP_PORT" "$ALPR_APP_IMAGE" "$ALPR_RELEASE_SHA" > .env
+        # Invoke the stopped-source backup stage from the prior release unchanged.
+        cp scripts/community-updater.mjs scripts/fixture-backup.mjs
+        echo 'export {makeBackup,defaultRunner};' >> scripts/fixture-backup.mjs
+        node --input-type=module <<'NODE'
+        import {makeBackup,defaultRunner,communityUpdaterInternals as i} from './scripts/fixture-backup.mjs';
+        const current={...i.exactCurrentRelease(defaultRunner,process.cwd()),image:process.env.ALPR_APP_IMAGE};
+        const target={tag:'v'+process.env.SOURCE,version:process.env.SOURCE,image:'alpr-ci:'+process.env.RELEASE66,commit:process.env.RELEASE66};
+        const {state,backupRoot}=await makeBackup(process.env,{root:process.cwd(),current},target);
+        if(+state.backup.counts.camera_input_events!==104)throw Error('Missing seeded receipts');
+        state.status='validating';
+        await i.writePrivateJson(i.statePathFor(backupRoot),state);
+        NODE
+        rm scripts/fixture-backup.mjs
+        start_release "$RELEASE66" "$SOURCE" 170012
+        printf 'APP_PORT=%s\nALPR_APP_IMAGE=%s\nALPR_RELEASE_SHA=%s\n' "$APP_PORT" "$ALPR_APP_IMAGE" "$ALPR_RELEASE_SHA" > .env
+        unset ALPR_APP_IMAGE ALPR_RELEASE_SHA
+        for attempt in $(seq 1 45); do
+          if [ "$(query "SELECT count(*) FROM public.camera_input_events WHERE status='processed' AND read_id IS NOT NULL")" = 3 ]; then break; fi
+          sleep 1
+        done
+        query "SELECT status, attempts, read_id FROM public.camera_input_events ORDER BY id"
+        test "$(query "SELECT count(*) FROM public.camera_input_events WHERE status='processed' AND attempts=0 AND read_id IS NOT NULL")" = 3
+        test "$(query "SELECT count(*) FROM public.camera_input_passages p JOIN public.plate_reads r ON p.read_id=r.id WHERE p.finalized AND r.plate_number='AXIS66'")" = 1
+        test "$(query "SELECT count(*) FROM public.camera_inputs WHERE camera_name='Axis Upgrade' AND last_import_delay_ms IS NOT NULL")" = 1
+        test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121701_axis_queue'")" = 1
+        test "$(query "SELECT count(*) FROM public.plate_reads WHERE plate_number='UPGRADE64' AND image_path='images/upgrade.jpg'")" = 1
+        test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = 'test-content'
+        test "$(query "SELECT count(*) FROM public.schema_migrations WHERE version='2026121601_storage_cleanup_scaling'")" = 1
+        echo 'Migrated database and active prior application healthy. Processed three pre-upgrade events into one corrected read. Same database and storage volumes preserved rows and image contents.'
+        for attempt in $(seq 1 45); do
+          if [ "$(query 'select count(*) from public.camera_input_events')" = "$remaining" ]; then break; fi
+          sleep 1
+        done
+        test "$(query 'select count(*) from public.camera_input_events')" = "$remaining"
+        # The release fixture routes only Git fetch to a disposable bare repository.
+        export SYSTEM_GIT="$(command -v git)" FIXTURE_REPO="$RUNNER_TEMP/remote.git"
+        git init --bare "$FIXTURE_REPO"
+        git push "$FIXTURE_REPO" "$CANDIDATE:refs/heads/main" "$CANDIDATE:refs/tags/v0.1.68" refs/tags/v0.1.67 refs/tags/v0.1.66 refs/tags/v0.1.65
+        git remote set-url origin https://github.com/prsmith777/ALPR-Database-Community.git
+        mkdir "$RUNNER_TEMP/fixture"
+        cat > "$RUNNER_TEMP/fixture/git" <<'SH'
+        #!/bin/bash
+        if [ "$1" = -C ]; then cd "$2"; shift 2; fi
+        if [ "$1" = fetch ]; then
+          exec "$SYSTEM_GIT" fetch --tags "$FIXTURE_REPO" "+refs/heads/main:refs/remotes/origin/main"
+        fi
+        exec "$SYSTEM_GIT" "$@"
+        SH
+        chmod +x "$RUNNER_TEMP/fixture/git"
+        export PATH="$RUNNER_TEMP/fixture:$PATH"
+
+        test "$(query 'select count(*) from public.user_sessions')" = 3
+        node --input-type=module <<'LOGIN'
+        import assert from 'node:assert/strict';
+        import {execFileSync} from 'node:child_process';
+        import {readFile} from 'node:fs/promises';
+        async function signedInActions(deployment) {
+          const base="http://127.0.0.1:"+process.env.APP_PORT;
+          const actions=JSON.parse(execFileSync("docker",["compose","exec","-T","app","cat","/app/.next/server/server-reference-manifest.json"],{encoding:"utf8"}));
+          const actionId=name=>Object.entries(actions.node).find(([,value])=>value.exportedName === name)?.[0];
+          const login=new FormData();login.set("$ACTION_ID_"+actionId("loginAction"),"");login.set("username","testadmin");login.set("password",process.env.ADMIN_PASSWORD);
+          const response=await fetch(base+"/login",{method:"POST",headers:{origin:base},body:login});
+          const cookie=response.headers.getSetCookie().find(value=>value.startsWith("session="))?.split(";")[0];
+          assert.ok(cookie,"Isolated installation must accept its existing administrator password");
+        }
+        await signedInActions();
+        LOGIN
+        test "$(query 'select count(*) from public.user_sessions')" = 1
+        test "$(query 'select count(*) from public.login_attempt_limits')" = 0
+        echo "Verified real named-user sign-in reduced sessions from 3 to 1."
+        if node scripts/community-updater.mjs validate > "$RUNNER_TEMP/old-check.log" 2>&1; then exit 1; fi
+        cat "$RUNNER_TEMP/old-check.log"
+        grep -F 'user_sessions' "$RUNNER_TEMP/old-check.log"
+        if [ "$SCENARIO" = combined ]; then
+          grep -F 'camera_input_events' "$RUNNER_TEMP/old-check.log"
+          grep -F 'login_attempt_limits' "$RUNNER_TEMP/old-check.log"
+        else
+          grep -F 'post-update row counts decreased: user_sessions' "$RUNNER_TEMP/old-check.log"
+        fi
+        test "$(jq -r '.status' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = validation-failed
+        before=$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")
+        git show "$CANDIDATE:community-maintenance.sh" > "$RUNNER_TEMP/repair.sh"
+        python3 - "$RUNNER_TEMP/repair.sh" <<'PY'
+        import subprocess, sys, os
+        confirmation = 'VALIDATE v' + os.environ['SOURCE']
+        # Keep the operator's terminal open, and answer only after the prompt.
+        with subprocess.Popen(['bash', sys.argv[1], '--recover-validation'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            prompt = ''
+            while not prompt.endswith('Type '+confirmation+' to continue: '):
+                c = child.stdout.read(1)
+                if not c: raise RuntimeError('Did not receive the expected validation prompt')
+                prompt += c
+                sys.stdout.write(c)
+            child.stdin.write(confirmation+'\n')
+            child.stdin.flush()
+            print(child.stdout.read())
+            assert child.wait() == 0
+        PY
+        state="$ALPR_UPDATER_BACKUP_DIR/updater-state.json"
+        jq -e '.status=="ready-for-acceptance" and .backup.counts.user_sessions==3 and .validation.counts.user_sessions==1 and any(.validation.completedWorkingRows[]; .table=="user_sessions")' "$state"
+        if [ "$SCENARIO" = combined ]; then jq -e '.validation.receiptCheck.expired==100 and any(.validation.completedWorkingRows[]; .table=="login_attempt_limits")' "$state"; fi
+        jq '.validation | {completedWorkingRows,receiptCheck}' "$state"
+        test "$(jq -r '.backup.dumpSha256' "$ALPR_UPDATER_BACKUP_DIR/updater-state.json")" = "$before"
+        test "$(git rev-parse HEAD)" = "$RELEASE66"
+        node scripts/community-update-agent.mjs run &
+        agent=$!
+        trap 'kill "$agent" || true; docker compose down --volumes' EXIT
+        sleep 3
+        node --input-type=module <<'NODE'
+        import assert from 'node:assert/strict';
+        import {execFileSync} from 'node:child_process';
+        import {readFile} from 'node:fs/promises';
+        async function signedInActions(deployment) {
+          const base="http://127.0.0.1:"+process.env.APP_PORT;
+          const actions=JSON.parse(execFileSync("docker",["compose","exec","-T","app","cat","/app/.next/server/server-reference-manifest.json"],{encoding:"utf8"}));
+          const actionId=name=>Object.entries(actions.node).find(([,value])=>value.exportedName === name)?.[0];
+          const login=new FormData();login.set("$ACTION_ID_"+actionId("loginAction"),"");login.set("username","testadmin");login.set("password",process.env.ADMIN_PASSWORD);
+          const response=await fetch(base+"/login",{method:"POST",headers:{origin:base},body:login});
+          const cookie=response.headers.getSetCookie().find(value=>value.startsWith("session="))?.split(";")[0];
+          assert.ok(cookie,"Isolated installation must accept its existing administrator password");
+          return async(input,expectedPhase="succeeded")=>{
+            console.log("Docker Settings operation: "+input.operation);
+            const isPort=["app-port","database-port"].includes(input.operation);
+            const portAction=input.operation === "database-port" ? "requestDockerDatabasePort" : "requestDockerApplicationPort";
+            const result=await fetch(base+(isPort?"/settings/general":"/settings/software-updates"),{method:"POST",headers:{origin:base,cookie,"next-action":actionId(isPort?portAction:"requestSoftwareUpdate"),"content-type":"text/plain;charset=UTF-8",accept:"text/x-component"},body:JSON.stringify([isPort?(input.operation === "database-port"?input.databasePort:input.appPort):input])});
+            const text=await result.text();assert.equal(result.status,200);
+            const value=text.split("\n").filter(line=>/^\d+:\{/.test(line)).map(line=>{try{return JSON.parse(line.slice(line.indexOf(":")+1));}catch{return null;}}).find(value=>typeof value?.success === "boolean");
+            assert.ok(value,"Real HTTP server action must return its result");assert.equal(value.success,true,value.error);
+            let lastMessage;
+            for(let attempt=0;attempt<2200;attempt++){
+              const state=JSON.parse(await readFile("update-control/state.json","utf8"));
+              if(state.requestId === value.request.requestId && state.message !== lastMessage){console.log(state.message);lastMessage=state.message;}
+              if(state.requestId === value.request.requestId && ["succeeded","failed"].includes(state.phase)){assert.equal(state.phase,expectedPhase,state.message);return state;}
+              await new Promise(resolve=>setTimeout(resolve,500));
+            }
+            throw new Error("Docker UI operation did not finish within its acceptance deadline");
+          };
+        }
+        
+        const submit=await signedInActions();
+        const accept={operation:"accept",confirmation:"I COMPLETED THE MANUAL CHECKS"};
+        assert.equal((await submit(accept)).updaterStatus,"accepted");
+        assert.equal((await submit({operation:"check"})).targetTag,"v0.1.68");
+        assert.equal((await submit({operation:"update",target:"v0.1.68",confirmation:"INSTALL v0.1.68"})).updaterStatus,"ready-for-acceptance");
+        assert.equal((await (await signedInActions())(accept)).updaterStatus,"accepted");
+        NODE
+        test "$(git rev-parse HEAD)" = "$CANDIDATE"
+        test "$(docker compose exec -T app node -p "require('./package.json').version")" = 0.1.68
+        test "$(query 'select count(*) from public.camera_input_events')" = "$remaining"
+        test "$(query "select count(*) from public.plate_reads where plate_number='AXIS66'")" = 1
+        test "$(docker compose exec -T app cat /app/storage/images/upgrade.jpg)" = test-content
+        echo 'Recovered blocked validation, accepted, discovered .68, installed and accepted .68 via signed-in Docker app. Original image and Axis read retained.'
+        touch "$RUNNER_TEMP/verified-upgrade"
+        ALPR_TEST
+        sudo install -o 1000 -g 1000 -m 700 "$RUNNER_TEMP/alpr-test-script" "$sandbox/test.sh"
+        sudo setpriv --reuid 1000 --regid 1000 --groups "1000,$(stat -c '%g' /var/run/docker.sock)" env -i HOME="$sandbox" PATH="$sandbox/runtime:/usr/local/bin:/usr/bin:/bin" RUNNER_TEMP="$sandbox" CANDIDATE="$CANDIDATE" PREVIOUS="$PREVIOUS" SOURCE="$SOURCE" SCENARIO="$SCENARIO" bash -euo pipefail "$sandbox/test.sh"
+        sudo test -f "$sandbox/verified-upgrade"
