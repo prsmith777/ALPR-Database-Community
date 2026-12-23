@@ -11,14 +11,14 @@ export async function refreshWindowsUpdateHost(installationFile, receiptRepair =
   const selected=receiptRepair?.packageRoot || path.join(root,"releases",installation.current);
   const manifest=await verifyWindowsPackage(selected,{allowPreview:true});
   if (receiptRepair && (!installation.current.startsWith("0.1.66-") ||
-      manifest.commit !== receiptRepair.commit || manifest.version !== "0.1.67" ||
+      manifest.commit !== receiptRepair.commit || manifest.version !== "0.1.68" ||
       await hashFile(path.join(selected,"windows-package.json")) !== receiptRepair.manifestSha256)) throw new Error("Unexpected validation repair release");
   await assertRealDirectory(root);
   const backup=path.join(installation.dataRoot,"management","backups",`host-code-${randomUUID()}`);
   await mkdir(backup,{recursive:true}); await assertRealDirectory(backup);
-  // The old worker revalidates on acceptance. Install the dependency first,
+  // The old worker revalidates on acceptance. Install dependencies first,
   // then replace only the validator. Keep the selected app and rollback intact.
-  const files = receiptRepair ? ["host/camera-receipt-validation.mjs", "host/windows-maintenance.mjs"] : Object.keys(manifest.files);
+  const files = receiptRepair ? ["host/update-working-tables.mjs", "host/camera-receipt-validation.mjs", "host/windows-maintenance.mjs"] : Object.keys(manifest.files);
   for (const name of files) {
     const hash = manifest.files[name];
     if (!hash) throw new Error("Missing host repair file");

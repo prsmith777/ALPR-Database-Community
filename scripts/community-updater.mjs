@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { classifyCountLosses, monitoredCounts } from "./update-working-tables.mjs";
 import { checkReceiptLoss } from "./camera-receipt-validation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
@@ -333,6 +334,10 @@ function databaseTableCounts(runner, root) {
     "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY tablename;"
   );
   const tables = tableOutput.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+  return countTables(runner, root, tables);
+}
+
+function countTables(runner, root, tables) {
   return Object.fromEntries(tables.map((table) => {
     const count = psql(runner, root, `SELECT count(*) FROM public.${quoteIdentifier(table)};`);
     if (!/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) throw new Error(`invalid row count returned for ${table}`);
@@ -611,6 +616,24 @@ async function waitForDatabase(runner, root, attempts = 30) {
   throw new Error(`PostgreSQL did not become ready: ${lastError?.message || "unknown error"}`);
 }
 
+function checkStoppedCounts(runner, root, state) {
+  const before = monitoredCounts(state.backup.counts);
+  const counts = countTables(runner, root, Object.keys(before));
+  const losses = compareMinimumCounts(before, counts);
+  if (losses.length) throw new Error("Row counts decreased while the application was stopped: " +
+    losses.map(({ table }) => table).join(", "));
+  return { passed: true, counts };
+}
+
+function runningWorkingRowsAllowed(state) {
+  if (state.stoppedValidation !== undefined) return state.stoppedValidation?.passed === true;
+  // Older agents start the new app before loading its validator. Their saved
+  // backups have no pre-start checkpoint. Limit compatibility to old writers.
+  return Boolean(parseVersionTag(state.current?.tag))
+    && compareVersionTags(state.current.tag, state.target.tag) < 0
+    && compareVersionTags(state.current.tag, "v0.1.68") < 0;
+}
+
 async function applyRelease(environment, backupRoot, state, options = {}) {
   const root = options.root || repositoryRoot;
   const runner = options.runner || defaultRunner;
@@ -640,6 +663,7 @@ async function applyRelease(environment, backupRoot, state, options = {}) {
     await waitForDatabase(runner, root, options.databaseReadyAttempts);
     migrationStarted = true;
     compose(runner, root, ["run", "--rm", "--no-deps", "migrate"], { inherit: true });
+    state.stoppedValidation = checkStoppedCounts(runner, root, state);
     compose(runner, root, ["up", "-d", "--no-deps", "app"], { inherit: true });
     state.status = "validating";
     await saveState(backupRoot, state, clock);
@@ -739,6 +763,10 @@ async function validateUpdate(environment = process.env, options = {}) {
         await nativeIdentityInstalled((sql) => psql(runner, root, sql), counts)
       ));
     }
+    const comparison = classifyCountLosses(losses, {
+      workersRunning: compareVersionTags(state.target.tag, "v0.1.66") >= 0 && runningWorkingRowsAllowed(state),
+    });
+    losses = comparison.losses;
     const receiptCheck = compareVersionTags(state.target.tag, "v0.1.66") >= 0
       ? await checkReceiptLoss(losses, state.backup.counts, state.backup.dumpPath, { root })
       : null;
@@ -754,6 +782,7 @@ async function validateUpdate(environment = process.env, options = {}) {
       health: { status: health?.status || "unknown" },
       counts,
       storage,
+      completedWorkingRows: comparison.completedWorkingRows,
       ...(receiptCheck && { receiptCheck }),
       retiredDerivedRows,
     };
@@ -1147,6 +1176,8 @@ export const communityUpdaterInternals = Object.freeze({
   applyRelease,
   assertSafeChild,
   compareVersionTags,
+  checkStoppedCounts,
+  runningWorkingRowsAllowed,
   exactCurrentRelease,
   installedImageFromEnvironment,
   installedShaFromEnvironment,

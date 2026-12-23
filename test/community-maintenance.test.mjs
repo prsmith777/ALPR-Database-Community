@@ -50,7 +50,7 @@ test("Axis recovery only revalidates the same failed 0.1.66 target and publishes
   await fixture(async ({ root, options, operations, services }) => {
     const commit = "a".repeat(40);
     const state = { status: "validation-failed", target: { tag: "v0.1.66", commit }, backup: { dumpSha256: "b".repeat(64) } };
-    const recover = () => runMaintenance(root, "v0.1.67", options);
+    const recover = () => runMaintenance(root, "v0.1.68", options);
     options.recoverAxis = true;
     options.runner = (_, args) => ({ status: "", describe: "v0.1.66", "rev-parse": commit, show: '{"version":"0.1.66"}' })[args[0]];
     options.confirm = async () => "VALIDATE v0.1.66";
@@ -70,6 +70,14 @@ test("Axis recovery only revalidates the same failed 0.1.66 target and publishes
     assert.equal(services.at(-1), "start");
     const result = JSON.parse(await readFile(join(root, "state.json"), "utf8"));
     assert.equal(result.activeUpdateTag, "v0.1.66");
+    state.target.tag = "v0.1.67";
+    options.runner = (_, args) => ({ status: "", describe: "v0.1.67", "rev-parse": commit, show: '{"version":"0.1.67"}' })[args[0]];
+    options.recoverAxis = false;
+    options.recoverValidation = true;
+    assert.equal((await recover()).cancelled, true, "confirmation must match the installed tag");
+    options.confirm = async () => "VALIDATE v0.1.67";
+    assert.equal((await recover()).activeUpdateTag, "v0.1.67");
+    assert.deepEqual(operations, [["validate"], ["validate"]]);
     assert.equal(result.phase, "succeeded");
   });
 });

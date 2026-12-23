@@ -17,7 +17,7 @@ export async function enableWindowsUpdates(packageRoot, manifestSha256, environm
   if (recoverAxis) {
     const options = { deployment, allowPreview:true };
     const state = await runWindowsUpdater(["status"],environment,options);
-    if (patchDatabase || manifest.version !== "0.1.67" || deployment.current.version !== "0.1.66" ||
+    if (patchDatabase || manifest.version !== "0.1.68" || deployment.current.version !== "0.1.66" ||
         state?.target?.commit !== deployment.current.commit || state.target.tag !== "v0.1.66" ||
         !["validation-failed","ready-for-acceptance"].includes(state.status) || !state.migration?.validation?.passed) {
       throw new Error("Expected a pending v0.1.66 update with a verified stopped-application checkpoint");
