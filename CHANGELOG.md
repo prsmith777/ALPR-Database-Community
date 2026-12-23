@@ -5,6 +5,7 @@
 - Fix Docker update failures after a sign-in clears old sessions or login limits, or a worker finishes direction processing. Docker and Windows now use the same four temporary-table rules.
 - Verify expired Axis receipts independently when temporary counts also fall. Keep backup integrity, missing tables, users, plate reads and stored images protected.
 - Add [one-time Docker recovery for v0.1.66 and v0.1.67](docs/UPDATES.md#recovering-a-blocked-docker-update). After the check, finish acceptance and installation in Software Updates. No database migration is needed from either version. See User Guide 3.36.
+- Update the pinned `postcss-selector-parser` dependency to 7.1.8 for [GHSA-67xj-gfww-g738](https://github.com/advisories/GHSA-67xj-gfww-g738).
 
 ## 0.1.67 — 2026-12-22
 
