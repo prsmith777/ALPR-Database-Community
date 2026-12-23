@@ -1,3 +1,4 @@
+import { classifyCountLosses } from "./update-working-tables.mjs";
 import { checkReceiptLoss } from "./camera-receipt-validation.mjs";
 import {assertNoPendingPortChange} from "./windows-database-port.mjs";
 import { cp, lstat, mkdir, open, readFile, readdir, rm, statfs, writeFile } from "node:fs/promises";
@@ -54,19 +55,8 @@ async function verifyRunningRelease(deployment, name, commit) {
   }
   return { health, running };
 }
-// These rows are consumed or pruned by normal workers/authentication. Every
-// table, including these, must first pass the stopped-application checkpoint.
-// Missing tables never qualify as normal background processing.
-const WORKING_TABLES = new Set([
-  "vehicle_direction_reevaluation_queue", "vehicle_direction_backfill_failures",
-  "login_attempt_limits", "user_sessions",
-]);
-function countValidation(before, after, { workersRunning = false } = {}) {
-  const decreases = compareMinimumCounts(before, after);
-  return {
-    losses: decreases.filter(loss => !(workersRunning && WORKING_TABLES.has(loss.table) && loss.target !== "missing")),
-    completedWorkingRows: decreases.filter(loss => workersRunning && WORKING_TABLES.has(loss.table) && loss.target !== "missing"),
-  };
+function countValidation(before, after, options) {
+  return classifyCountLosses(compareMinimumCounts(before, after), options);
 }
 function rejectCountLoss(losses, phase) {
   if (!losses.length) return;

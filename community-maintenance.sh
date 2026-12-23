@@ -3,15 +3,15 @@ set -Eeuo pipefail
 
 # One-time bridge for installations whose already-loaded updater predates native
 # identity retirement. Download this release asset outside the checkout.
-release_tag="v0.1.67"
+release_tag="v0.1.68"
 if [[ "${1:-}" == "--help" ]]; then
   echo "Run from the existing ALPR Community checkout as its installation owner."
   echo "Loads verified $release_tag maintenance tools separately, then asks before updating."
-  echo "Use --recover-axis only to repeat failed v0.1.66 camera receipt checks before updating through the app."
+  echo "Use --recover-validation to repeat failed v0.1.66 or v0.1.67 checks before updating through the app."
   echo "Does not roll back, accept, clean up, or bypass validation."
   exit 0
 fi
-[[ $# == 0 || ( $# == 1 && "$1" == --recover-axis ) ]] || { echo "This launcher accepts only --help or --recover-axis." >&2; exit 1; }
+[[ $# == 0 || ( $# == 1 && ( "$1" == --recover-validation || "$1" == --recover-axis ) ) ]] || { echo "This launcher accepts only --help, --recover-validation or --recover-axis." >&2; exit 1; }
 installation_dir="$(git rev-parse --show-toplevel)"
 origin="$(git -C "$installation_dir" remote get-url origin)"
 case "$origin" in

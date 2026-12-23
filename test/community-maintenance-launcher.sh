@@ -61,6 +61,7 @@ bash "$repository_root/community-maintenance.sh" --help
 bash "$repository_root/community-maintenance.sh"
 [[ -f "$fixture/called" ]]
 [[ -z "$(find "$fixture/installation" -mindepth 1 -print -quit)" ]]
+RECOVERY_FLAG=--recover-validation bash "$repository_root/community-maintenance.sh" --recover-validation
 RECOVERY_FLAG=--recover-axis bash "$repository_root/community-maintenance.sh" --recover-axis
 if bash "$repository_root/community-maintenance.sh" --recover-axis unexpected; then exit 1; fi
 echo 'maintenance_launcher_origin_tag_cleanliness_isolation=passed'

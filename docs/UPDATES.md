@@ -1,8 +1,8 @@
 # Updating ALPR Database Community
 
-## Preparing for v0.1.67
+## Preparing for v0.1.68
 
-Upgrading from v0.1.66 requires no new migration. For earlier installations,
+Upgrading from v0.1.66 or v0.1.67 requires no new migration. For earlier installations,
 migration 0079 adds indexes for pending Axis events, open passages and receipt expiry.
 Allow time and disk space to build indexes over existing camera history.
 Existing Axis inputs keep their configuration and queued events. After the update,
@@ -30,50 +30,81 @@ If you use incremental backups, take a new full backup after the update before
 creating more increments. A 17.x minor update does not require a major-version
 conversion.
 
-### If v0.1.66 reports a decrease in camera_input_events
+### Recovering a blocked Docker update
 
-The camera worker can expire processed receipts older than seven days during
-Technical system checks. These are separate from saved plate reads. Version
-0.1.67 checks missing receipt IDs against the checksum-verified backup. Pending
-events, recent receipts, and the last event of an unfinished passage stay
-protected. Inspecting a large backup can take time.
+Use this if v0.1.66 or v0.1.67 is still installed and **Technical system
+checks** report fewer rows in one or more of these tables.
 
-In **Settings → Software Updates**, run Technical system checks again. If they
-pass, complete the real-use checks, accept v0.1.66 and install v0.1.67 there.
-If you already accepted v0.1.66, use the normal in-app update.
+| Table | Why the count can fall |
+| --- | --- |
+| `user_sessions` | Signing in clears expired or revoked sessions and limits open sessions per account. |
+| `login_attempt_limits` | A successful login or expiry clears temporary login limits. |
+| `vehicle_direction_reevaluation_queue` | A worker finishes reevaluating a read. |
+| `vehicle_direction_backfill_failures` | A retry succeeds or an obsolete failure is cleared. |
+| `camera_input_events` | Old receipts expire. Missing IDs must pass a separate check against the verified backup. |
 
-If **only** `camera_input_events` still fails on Linux Docker, v0.1.66 blocks
-checking for new releases until validation passes. Keep the backup and the
-running containers. As the installation owner, open a terminal in the existing
-checkout and run this once. Use the same backup directory and update-control
-settings as the installed agent.
+If you already accepted the update, install **v0.1.68** in **Settings → Software
+Updates**. Otherwise try **Run Technical system checks again** once. If they
+pass, complete the five real-use checks and accept the current version.
+
+If any other table is listed, keep the backup and contact support. If only
+the tables above are listed, use the steps below, even if you tried the
+v0.1.67 tool and it reported `user_sessions`.
+
+1. Keep the app and database running. Keep the original backup. Sign in to
+   the Linux host as the installation owner and open Bash in the existing
+   ALPR checkout. Use the same backup and update-control directories as
+   your agent. Do not use sudo.
+2. Paste this block once. It verifies the v0.1.68 launcher, then loads the
+   new checks in a temporary directory. Leave the browser controls alone
+   until the check finishes.
 
 ```bash
-alpr_check_axis() (
+(
   set -Eeuo pipefail
-  download_dir="$(mktemp -d /tmp/alpr-maintenance-download.XXXXXX)"
-  trap 'rm -rf -- "$download_dir"' EXIT
-  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67"
-  curl -fLsS --retry 3 "$asset_base/community-maintenance.sh" -o "$download_dir/community-maintenance.sh"
-  curl -fLsS --retry 3 "$asset_base/community-maintenance.sh.sha256" -o "$download_dir/community-maintenance.sh.sha256"
-  (cd "$download_dir" && sha256sum --check --strict community-maintenance.sh.sha256)
-  bash "$download_dir/community-maintenance.sh" --recover-axis
+  work="$(mktemp -d /tmp/alpr-recovery.XXXXXX)"
+  trap 'rm -rf -- "$work"' EXIT
+  base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.68"
+  for file in community-maintenance.sh community-maintenance.sh.sha256; do
+    curl -fsSL --retry 3 "$base/$file" -o "$work/$file"
+  done
+  (cd "$work" && sha256sum --check --strict community-maintenance.sh.sha256)
+  bash "$work/community-maintenance.sh" --recover-validation
 )
-alpr_check_axis
-unset -f alpr_check_axis
 ```
 
-Type **VALIDATE v0.1.66** when prompted. This runs the corrected checks from
-a temporary directory. It keeps the existing checkout, backup and original
-counts. Wait for success, refresh **Software Updates**, verify sign-in,
-search, ingestion, images and restart health, then **Accept update**.
-Select **Check for updates** and install v0.1.67. Complete its checks too.
-If validation fails again or another table is listed, keep the backup and
-contact support. Do not edit updater state or delete camera data to unblock it.
+3. At the prompt type **VALIDATE v0.1.66** (or **VALIDATE v0.1.67** for
+   that version). Large backups can take time. The tool pauses the host
+   update service if active and restarts it afterward. It keeps the installed
+   version, database, backup and original counts. It does not accept an update.
+4. Once the terminal reports success, refresh **Settings → Software Updates**.
+   Verify sign-in, search, ingestion, images and restart health, then select
+   **Accept update**. Select **Check for updates**, install **v0.1.68** and
+   complete its checks too.
 
-On Windows, allow automatic recovery to finish if it starts. Check for
-v0.1.67 through Software Updates from the restored release. If v0.1.66 is still blocked on receipt counts, follow the
-[Windows validation recovery instructions](WINDOWS_NATIVE.md#recovering-a-blocked-v0166-validation).
+If the check still fails, keep the original backup and share the exact error
+with support. Do not edit updater state, delete inputs or roll back just to
+clear the message. Rollback discards writes made since the backup.
+
+For Windows, let automatic recovery finish if it starts. Check for v0.1.68
+from the restored app. For a pending v0.1.66 Axis error, see the
+[Windows recovery steps](WINDOWS_NATIVE.md#recovering-a-blocked-v0166-validation).
+
+### How the updater checks changing tables
+
+Starting with the v0.1.68 Docker updater, the four temporary tables above
+and camera receipts are counted again after migration with the app stopped.
+A decrease then blocks startup. Older Docker updaters have already started
+the app by the time the new validator runs. They use the original verified
+backup and the running checks without a second stopped count.
+
+After startup the updater records temporary count changes separately. A
+missing table always fails. A decrease in camera receipts is checked against
+the backup even when login sessions or direction work also decreased. Recent
+and pending events and the last event of an unfinished passage remain
+protected. Ingestion history, audit logs, saved reads, camera settings, users,
+permissions, and other job or history tables get no temporary-row exemption.
+Complete any manual data cleanup before updating.
 
 ## Community updates
 
@@ -124,7 +155,7 @@ shown on the GitHub Releases page, rather than deploying moving `main`:
 ```bash
 git clone https://github.com/prsmith777/ALPR-Database-Community.git
 cd ALPR-Database-Community
-git checkout --detach v0.1.67
+git checkout --detach v0.1.68
 ./alpr-community install
 ```
 
@@ -165,7 +196,7 @@ alpr_native_update() (
   set -Eeuo pipefail
   download_dir="$(mktemp -d /tmp/alpr-maintenance-download.XXXXXX)"
   trap 'rm -rf -- "$download_dir"' EXIT
-  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67"
+  asset_base="https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.68"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh" -o "$download_dir/community-maintenance.sh"
   curl -fLsS --retry 3 "$asset_base/community-maintenance.sh.sha256" -o "$download_dir/community-maintenance.sh.sha256"
   (cd "$download_dir" && sha256sum --check --strict community-maintenance.sh.sha256)
@@ -176,7 +207,7 @@ unset -f alpr_native_update
 ```
 
 The launcher verifies the canonical repository and exact released tag, loads the
-fixed tools outside your checkout, and asks for **INSTALL v0.1.67**. It uses the
+fixed tools outside your checkout, and asks for **INSTALL v0.1.68**. It uses the
 same guarded backup/install workflow and does not reset or reinstall your system.
 It temporarily stops only this installation's matching per-user systemd update
 agent, then restarts it with the installed code. Keep the terminal open and do
@@ -242,7 +273,7 @@ filesystem path from the browser.
 
 Installation automatically runs **Technical system checks** for database
 readiness, the exact running image, application health, protected row counts
-(with the narrowly recorded native retirement allowance), and storage inventory.
+(including the [running checks for changing tables](#how-the-updater-checks-changing-tables)), and storage inventory.
 Passing those checks does not accept the
 release. The page then displays **Update installed — acceptance required** at
 the top. Test the five real-use items and select **Accept update** to finish.

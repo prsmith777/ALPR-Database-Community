@@ -98,7 +98,7 @@ async function main() {
     await writeFile(path.join(destination, "runtime", name), await license.text());
   }
   await mkdir(path.join(destination, "host"));
-  for (const file of ["docker-migration-client.mjs", "docker-migration-export.mjs", "windows-database-port.mjs","windows-application-port.mjs","windows-update-host.mjs","windows-enable-updates.mjs","windows-update-service.mjs","windows-update-worker.mjs","windows-postgres-update.mjs","windows-update-release.mjs","windows-native-package.mjs", "windows-service.mjs", "windows-service-startup.mjs", "windows-maintenance.mjs", "windows-code-repair.mjs", "windows-deployment.mjs", "native-reid-upgrade-policy.mjs", "camera-receipt-validation.mjs", "windows-migration.mjs", "community-migration-bundle.mjs", "postgres-major-migration.mjs"]) {
+  for (const file of ["docker-migration-client.mjs", "docker-migration-export.mjs", "windows-database-port.mjs","windows-application-port.mjs","windows-update-host.mjs","windows-enable-updates.mjs","windows-update-service.mjs","windows-update-worker.mjs","windows-postgres-update.mjs","windows-update-release.mjs","windows-native-package.mjs", "windows-service.mjs", "windows-service-startup.mjs", "windows-maintenance.mjs", "windows-code-repair.mjs", "windows-deployment.mjs", "native-reid-upgrade-policy.mjs", "camera-receipt-validation.mjs", "update-working-tables.mjs", "windows-migration.mjs", "community-migration-bundle.mjs", "postgres-major-migration.mjs"]) {
     await cp(path.join(root, "scripts", file), path.join(destination, "host", file));
   }
   for (const file of ["schema.sql", "migrations.sql", "LICENSE"]) await cp(path.join(root, file), path.join(destination, file));

@@ -136,11 +136,11 @@ package.json from the maintainer's machine.
 
 ### PostgreSQL 17 maintenance
 
-Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0167).
+Verify a separate restorable backup and review the [PostgreSQL upgrade notes](UPDATES.md#preparing-for-v0168).
 Allow downtime and disk space for the recovery dump and program copies.
 Finish any previous application update first.
 
-1. In **Settings → Software Updates**, check for updates and install v0.1.67.
+1. In **Settings → Software Updates**, check for updates and install v0.1.68.
 2. If upgrading from 0.1.64 or earlier, the old updater installs the app first.
    After restart, look for **Bundled PostgreSQL** on the same page. If offered,
    type **UPDATE POSTGRESQL** and select **Update PostgreSQL**.
@@ -646,16 +646,16 @@ system checks or accepting it fails solely on `camera_input_events`.
 Keep the current backup. Wait for maintenance to finish. In an administrator
 PowerShell window, run the following from a local folder with space to unpack
 the official Windows update. It verifies the archive, pauses the updater
-service, repeats the checks, and replaces only the two validation modules on
+service, repeats the checks, and replaces only the validation modules on
 success. The application stays on v0.1.66.
 
 ```powershell
 & {
   $ErrorActionPreference = 'Stop'
-  $base = 'https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.67'
-  $name = 'ALPR-Community-0.1.67-Windows-x64-Update'
+  $base = 'https://github.com/prsmith777/ALPR-Database-Community/releases/download/v0.1.68'
+  $name = 'ALPR-Community-0.1.68-Windows-x64-Update'
   $meta = Invoke-RestMethod "$base/$name.json"
-  if ($meta.tag -ne 'v0.1.67' -or $meta.channel -ne 'stable' -or $meta.archive.name -ne "$name.zip") { throw 'Unexpected release' }
+  if ($meta.tag -ne 'v0.1.68' -or $meta.channel -ne 'stable' -or $meta.archive.name -ne "$name.zip") { throw 'Unexpected release' }
   $work = New-Item -Type Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))
   $zip = Join-Path $work.FullName "$name.zip"
   Invoke-WebRequest "$base/$name.zip" -OutFile $zip -UseBasicParsing
@@ -670,5 +670,5 @@ success. The application stays on v0.1.66.
 ```
 
 After success, refresh **Software Updates**. Confirm the real-use checks,
-accept v0.1.66 and install v0.1.67 through the app. If another check fails,
+accept v0.1.66 and install v0.1.68 through the app. If another check fails,
 keep the rollback folder and contact support before taking further action.

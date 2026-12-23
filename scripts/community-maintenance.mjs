@@ -31,10 +31,10 @@ export async function runMaintenance(root, target, options = {}) {
   const service = options.systemctl || systemctl;
   const log = options.logger || console;
   const state = await updater(["status"], environment, { root, logger: { log() {} } });
-  const recovery = options.recoverAxis === true;
+  const recovery = options.recoverValidation === true || options.recoverAxis === true;
   if (recovery) {
-    if (state?.status !== "validation-failed" || state.target?.tag !== "v0.1.66" || !state.backup?.dumpSha256) {
-      throw new Error("Axis recovery requires a failed v0.1.66 validation with its original backup");
+    if (state?.status !== "validation-failed" || !["v0.1.66", "v0.1.67"].includes(state.target?.tag) || !state.backup?.dumpSha256) {
+      throw new Error("Recovery requires a failed v0.1.66 or v0.1.67 validation with its original backup");
     }
   } else if (state && !["accepted", "rolled-back"].includes(state.status)) {
     throw new Error("Finish or roll back the current update first. Retain its backup.");
@@ -49,9 +49,9 @@ export async function runMaintenance(root, target, options = {}) {
     const serviceRoot = service(["show", "--property=WorkingDirectory", "--value"]);
     if (resolve(serviceRoot) !== root) throw new Error("The update service belongs to another installation");
   }
-  const confirmation = recovery ? "VALIDATE v0.1.66" : "INSTALL " + target;
+  const confirmation = recovery ? "VALIDATE " + state.target.tag : "INSTALL " + target;
   log.log(recovery
-    ? "This will repeat Technical system checks on v0.1.66 using its existing backup. It does not install or accept an update."
+    ? "This will repeat Technical system checks on " + state.target.tag + " using its existing backup. It does not install or accept an update."
     : "This will back up and update this installation to " + target + ".");
   log.log("It temporarily stops this installation's update service, then restarts it. Do not use the browser update controls meanwhile.");
   const answer = await options.confirm("Type " + confirmation + " to continue: ");
@@ -75,7 +75,7 @@ export async function runMaintenance(root, target, options = {}) {
       if (JSON.stringify(current) !== JSON.stringify(state)) throw new Error("The pending update changed during confirmation");
       const installed = communityUpdaterInternals.exactCurrentRelease(options.runner, root);
       if (installed.tag !== state.target.tag || installed.commit !== state.target.commit) {
-        throw new Error("Installed release differs from the pending v0.1.66 update");
+        throw new Error("Installed release differs from the pending update");
       }
     }
     await submitCommunityUpdateRequest(recovery ? { operation: "validate" } : {
@@ -100,14 +100,20 @@ export async function runMaintenance(root, target, options = {}) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  let terminal;
   try {
-    const recoverAxis = process.argv.length === 5 && process.argv[4] === "--recover-axis";
-    if (process.argv.length !== 4 && !recoverAxis) throw new Error("Use the verified community-maintenance.sh launcher from the installation directory");
+    const recoverValidation = process.argv.length === 5 && ["--recover-axis", "--recover-validation"].includes(process.argv[4]);
+    if (process.argv.length !== 4 && !recoverValidation) throw new Error("Use the verified community-maintenance.sh launcher from the installation directory");
     if (userInfo().uid === 0) throw new Error("Run as the installation owner, not root");
-    await runMaintenance(process.argv[2], process.argv[3], { recoverAxis, confirm: (question) => terminal.question(question) });
+    await runMaintenance(process.argv[2], process.argv[3], {
+      recoverValidation,
+      confirm: (question) => {
+        terminal = createInterface({ input: process.stdin, output: process.stdout });
+        return terminal.question(question);
+      },
+    });
   } catch (error) {
     console.error("Maintenance stopped safely: " + error.message);
     process.exitCode = 1;
-  } finally { terminal.close(); }
+  } finally { terminal?.close(); }
 }
